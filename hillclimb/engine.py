@@ -1,0 +1,567 @@
+"""The questions. The command line and the page both ask these, so they cannot differ. No number is made here that the record does
+not hold, except counts of records and the middle of recorded gains; both are labelled as such."""
+import collections
+import datetime
+import math
+import re
+import statistics
+
+from .record import lower_is_better
+
+ENOUGH = 5             # forecasts of one kind with a result; under it nobody can say how far off we usually are
+QUIET_DAYS = 14        # an open lever older than this is not offered as work: it is named as silent
+HOLD = 10              # minutes under load; a run that says it was shorter shows a burst, not what the card holds
+RUNNING_DAYS = 2       # a step said to be running, with no word for longer, is not offered as running
+SETTLED = ('kept', 'closed')
+
+
+def _days(a, b):
+    try:
+        return (datetime.date.fromisoformat(b[:10]) - datetime.date.fromisoformat(a[:10])).days
+    except ValueError:
+        return None
+
+
+def newest(rows):
+    """newest first; rows of one day in the order of the file, the last written first"""
+    return [r for _, r in sorted(enumerate(rows), key=lambda t: (str(t[1].get('when') or '')[:10], t[0]), reverse=True)]
+
+
+def cards_of(row):
+    c = row.get('cards') or row.get('card') or []
+    return [c] if isinstance(c, str) else list(c)
+
+
+def last(a):
+    """what was measured last: levers with a measured result, or closed with the runs that say it"""
+    ran = {r['lever'] for r in a.rows['runs'].values() if r.get('lever') and r.get('value') is not None}
+    return newest([r for r in a.rows['levers'].values() if a.ours(r) and (r.get('measured') or r['state'] in SETTLED and r['id'] in ran)])
+
+
+def closed(a):
+    """what is closed and why: levers and plans"""
+    plans = [dict(p, what=p['goal'], when=p.get('closed_when') or '', _plan=True) for p in a.rows['plans'].values() if p['state'] == 'closed' and a.ours(p)]
+    return newest(plans + [r for r in a.rows['levers'].values() if r['state'] == 'closed' and a.ours(r)])
+
+
+def in_order(a, job):
+    return (a.jobs.index(job) if job in a.jobs else len(a.jobs), job)
+
+
+def numbers(a, lever):
+    """the runs that say what a lever gave: before and after, the job, how many agents"""
+    return [r for r in a.rows['runs'].values() if r.get('lever') == lever]
+
+
+def ahead(x, y):
+    """is run x better than run y, of one job and unit"""
+    return x['value'] < y['value'] if lower_is_better(x['unit'], x.get('better')) else x['value'] > y['value']
+
+
+def burst(r):
+    """why a run's speed is not what the card holds, in words; [] when nothing says so"""
+    span = lambda m: '%d s' % round(m * 60) if m < 2 else '%.3g minutes' % m
+    m, out = r.get('held_minutes'), [r['limit']] if r.get('limit') else []
+    if r.get('ended') == 'heat':
+        out.append('stopped by heat' + (' after ' + span(m) if m else ''))
+    if r.get('paused'):
+        out.append('paused %.0f %% of the time to cool' % (100 * r['paused']))
+    if not out and r.get('watts') and m is not None and m < HOLD:
+        out.append('a load of %s, not what the card holds' % span(m))
+    return out
+
+
+def but(a, r):
+    """(0: it may lead; 1 and 2: only when nothing better placed is there, what a reader must know beside its number). 1: it cannot be held
+    or was no real work (limit). 2: its slowest chat got less than the atlas's floor: a sum over many chats is no use at a speed nobody can work at.
+    What the slowest chat got is said by the run (slowest), or is the number itself for one agent. Not said: a share of the sum that is
+    under the floor already settles it, for the slowest got no more than its share; anything else is told as not known, never guessed.
+    3: heat ended it, so the card did not hold that speed: any run that lasted goes before it"""
+    n, floor, words = r.get('agents'), a.floor, burst(r)
+    if r.get('ended') == 'heat':
+        return 3, '. '.join(words)
+    if not floor or r['unit'] != floor['unit'] or not n:
+        return len(words), '. '.join(words)
+    got = r['value'] if n == 1 else r.get('slowest')
+    if got is None and r['value'] / n < floor['value']:
+        words.append('%d chats share it, %.3g %s each: under the %g a chat needs' % (n, r['value'] / n, floor['unit'], floor['value']))
+    elif got is None:
+        return min(1, len(words)), '. '.join(words + ['what the slowest of the %d chats got is not in the record' % n])
+    elif got < floor['value']:
+        words.append(('the slowest chat got %g %s' if n > 1 else 'one chat got %g %s') % (got, floor['unit']) + ', under the %g a chat needs' % floor['value'])
+    else:
+        return len(words), '. '.join(words)
+    return 2, '. '.join(words)
+
+
+def leading(a, runs):
+    """of these runs the ones that may lead: the best placed by but()"""
+    first = min(but(a, r)[0] for r in runs) if runs else 0
+    return [r for r in runs if but(a, r)[0] == first]
+
+
+NUMBER = 'no one two three four five six seven eight nine ten eleven twelve'.split()
+
+
+def passed(a, runs, top):
+    """the higher number of the same job the best was preferred to, because its chats got less than the floor: '145 with six at once, 14 each'"""
+    if but(a, top)[0] == 2:
+        return ''
+    said = lambda r: '%g with %s at once, %.0f each' % (r['value'], NUMBER[r['agents']] if r['agents'] < len(NUMBER) else r['agents'], r.get('slowest') or r['value'] / r['agents'])
+    crowds = [r for r in runs if r['unit'] == top['unit'] and (r.get('agents') or 1) > 1 and r.get('ended') != 'heat']
+    out, other = [said(max(rows, key=lambda r: r['value'])) for rows in [[r for r in crowds if r['job'] == top['job'] and ahead(r, top) and but(a, r)[0] == 2]] if rows], {}
+    for r in crowds:   # a kind of work the atlas does not rank says what the card did there too: it may be the harder one
+        if a.jobs and r['job'] not in a.jobs and r['value'] > other.get(r['job'], {'value': 0})['value']:
+            other[r['job']] = r
+    return '. '.join(out + [j + ': ' + said(r) for j, r in sorted(other.items())])
+
+
+def heads(a, runs):
+    """the best run of each job, the job asked first in front. A run that may not lead (but) does so only when its job has no other"""
+    jobs = {}
+    for r in runs:
+        jobs.setdefault(r['job'], []).append(r)
+    order = lambda j: (a.jobs.index(j) if j in a.jobs else len(a.jobs), lower_is_better(jobs[j][0]['unit'], jobs[j][0].get('better')), -len(jobs[j]))
+    out = []
+    for j in sorted((j for j in jobs if j in a.jobs or not a.jobs), key=order) or sorted(jobs, key=order):
+        rows = leading(a, jobs[j])
+        top = rows[0]
+        for r in rows[1:]:
+            top = r if r['unit'] == top['unit'] and ahead(r, top) else top
+        out.append(top)
+    return out
+
+
+def best(a):
+    """per card: 'heads', the best run of each job; every best run by job and number of agents; which speed changes were kept on
+    this kind of card after the first head was measured, and which of that carries no number; and 'now', what the card serves today with
+    the numbers read on it, which is another question than its best. The runs are asked, never written down as best."""
+    out = []
+    for c in a.rows['cards'].values():
+        runs = [r for r in a.rows['runs'].values() if r.get('card') == c['id'] and r.get('value') is not None and not r.get('set_aside') and not r.get('quiet')]
+        if c.get('quiet') and not runs:
+            continue
+        top = {}
+        for r in runs:
+            k = (r['job'], r.get('agents'), r['unit'])
+            if k not in top or (-but(a, r)[0], ahead(r, top[k])) > (-but(a, top[k])[0], False):
+                top[k] = r
+        read = lambda s: [a.rows['runs'][i] for i in s.get('runs') or [] if i in a.rows['runs']]
+        now = [dict(s, heads=heads(a, read(s)), read=read(s)) for s in a.rows['recipes'].values() if s.get('card') == c['id'] and s.get('since') and not s.get('until')]
+        head = heads(a, runs)
+        for s in now:   # the number to set beside the best ever: of the same job and number of agents when there is one
+            s['at'] = next((r for ks in (('job', 'agents', 'unit'), ('agents', 'unit')) for r in s['read'] if head and all(r.get(k) == head[0].get(k) for k in ks)), (s['heads'] or [None])[0])
+        after = [r['id'] for r in newest(a.rows['levers'].values()) if r['state'] == 'kept' and a.ours(r) and cards_of(r) == [c['kind']]
+                 and (r['goal'] == 'speed' or 'speed' not in a.goals) and str(r.get('when') or '')[:10] > (head[0]['when'][:10] if head else '')]
+        out.append({'card': c, 'heads': head, 'after': after, 'bare': [i for i in after if not numbers(a, i)], 'now': now, 'beside': beside(a, c, head) if head else {}, 'passed': passed(a, runs, head[0]) if head else '', 'runs': [top[k] for k in sorted(top, key=lambda k: (in_order(a, k[0]), k[1] or 0))]})
+    return sorted(out, key=lambda x: (not a.ours(x['card']), not x['runs'], not x['now']))
+
+
+def table(a, goal=None):
+    """what was tried where: {kind of change: {kind of card: [kept, settled, all, ids]}}; every card kind of ours with a try is asked, so a pair nobody tried is a hole"""
+    out = {m: {} for m in a.means}
+    for r in newest(a.rows['levers'].values()):
+        if goal and r['goal'] != goal:
+            continue
+        for k in cards_of(r):
+            c = out.setdefault(r['means'], {}).setdefault(k, [0, 0, 0, []])
+            c[0], c[1], c[2] = c[0] + (r['state'] == 'kept'), c[1] + (r['state'] in SETTLED), c[2] + 1
+            c[3].append(r['id'])
+    return {m: row for m, row in out.items() if row}
+
+
+def holes(a, goal=None):
+    """the pairs of a kind of change and a card of ours nobody tried, where it paid on another card: most often kept first, of kinds settled at least three times"""
+    t, kinds = table(a, goal), list(dict.fromkeys(c['kind'] for c in a.rows['cards'].values() if a.ours(c)))
+    out = []
+    for m, row in t.items():
+        ids = {i for c in row.values() for i in c[3]}   # a try on two cards counts once
+        kept, settled = sum(a.rows['levers'][i]['state'] == 'kept' for i in ids), sum(a.rows['levers'][i]['state'] in SETTLED for i in ids)
+        gains = sorted({i: came(a, a.rows['levers'][i]) for i in ids if a.rows['levers'][i]['state'] == 'kept' and came(a, a.rows['levers'][i])}.items(), key=lambda x: -x[1])
+        out += [{'means': m, 'card': k, 'kept': kept, 'settled': settled, 'gain': round(statistics.median(x for _, x in gains), 2) if len(gains) > 2 else None, 'best': [i for i, _ in gains[:3]]}
+                for k in kinds if k not in row and kept and settled > 2]
+    return sorted(out, key=lambda h: (-(h['kept'] + 1) / (h['settled'] + 2), -(h['gain'] or 0), h['means'], h['card']))
+
+
+def beside(a, card, head):
+    """what stands beside a card's best at real work -> {'writes': its best run of a kind that only writes, 'ceiling': the newest limit somebody worked out for the
+    same kind of work (a forecast with ceiling, card and job; never measured)}. The way from the best to them is what is left to climb"""
+    top, out = head[0], {}
+    if top['job'] not in a.writes:
+        w = next((r for r in head[1:] if r['job'] in a.writes and r['unit'] == top['unit'] and but(a, r)[0] == 0 and ahead(r, top)), None)
+        out.update({'writes': w} if w else {})
+    c = max((f for f in a.rows['forecasts'].values() if f.get('ceiling') and f.get('card') == card['id'] and f.get('job') == top['job'] and f['unit'] == top['unit']), key=lambda f: (f['when'], f['id']), default=None)
+    return dict(out, ceiling=c) if c else out
+
+
+def power(a, card):
+    """every speed read on this card at a known power limit, the lowest limit first; [] when it was only ever read at one"""
+    rows = [r for r in a.rows['runs'].values() if r.get('card') == card['id'] and r.get('watts') and r.get('value') is not None and not r.get('set_aside')]
+    unit = collections.Counter(r['unit'] for r in rows if not lower_is_better(r['unit'], r.get('better'))).most_common(1)
+    rows = [r for r in rows if unit and r['unit'] == unit[0][0]]
+    return sorted(rows, key=lambda r: (r['watts'], r['value'], r['id'])) if len({r['watts'] for r in rows}) > 1 else []
+
+
+def holds(a, card):
+    """how many watts the cooling of this card carries -> the run with the most watts that lasted HOLD minutes below every limit at which heat ended or
+    paused one; None when no run says so, and also when heat never ended one: then the cooling is not what binds"""
+    rows = [r for r in a.rows['runs'].values() if r.get('card') == card and r.get('watts') and not r.get('set_aside')]
+    hot = min((r['watts'] for r in rows if r.get('ended') == 'heat' or r.get('paused')), default=None)
+    return max((r for r in rows if hot and r['watts'] < hot and r.get('ended') == 'time' and (r.get('held_minutes') or 0) >= HOLD), key=lambda r: (r['watts'], r['held_minutes'], r['id']), default=None)
+
+
+SIZE, FORMAT = re.compile(r'-\d+b(-?a\d+b)?(?=-|$)'), re.compile(r'(-(gguf|fp8|bf16|nvfp4|awq|gptq|gsq|rco|qat|ud|imatrix|autoround|exl[23]|mlx|int[48]|[48]bit|i?q[1-8](-\w+)?|w[48]a?\d*))+$')
+
+
+def same_model(x, y):
+    """do two names mean one model: a maker in front, the file format behind and a size only one of them says do not count"""
+    x, y = (FORMAT.sub('', re.sub(r'[\s_]+', '-', re.sub(r'\s*\(.*?\)', '', str(n)).split('/')[-1].lower())) for n in (x, y))
+    flat = lambda n: re.sub(r'[^a-z0-9]', '', n)
+    return flat(x) == flat(y) or bool(SIZE.search(x)) != bool(SIZE.search(y)) and flat(SIZE.sub('', x)) == flat(SIZE.sub('', y))
+
+
+def worse(a, model):
+    """the newest run that set this model against another one we have (against), when it came out worse; a ratio (unit x) over or under 1"""
+    r = next(iter(newest([r for r in a.rows['runs'].values() if r.get('against') and r['unit'] == 'x' and same_model(model, r.get('model'))])), None)
+    return r if r and (r['value'] > 1 if lower_is_better(r['unit'], r.get('better')) else r['value'] < 1) else None
+
+
+def pairs(a):
+    """what was set side by side: runs that say against what, their value how many times (unit x), the newest first"""
+    return newest([r for r in a.rows['runs'].values() if r.get('against') and r['unit'] == 'x' and r.get('value') and not r.get('set_aside')])
+
+
+def wanted(a):
+    """the models of others that may be worth a try, in the order to look at them: first those nothing stops, then those something stops (its words stand
+    in stops), last those measured as worse. Inside each by their score, then the speed worked out for them"""
+    slow = lambda r: [{'word': STOPS['slow'], 'why': '%g %s, under the %g a chat needs' % (r['value'], r['unit'], a.floor['value'])}] if a.floor and r.get('unit') == a.floor['unit'] and r['value'] < a.floor['value'] else []
+    rows = [dict(r, stops=[{'word': STOPS.get(s['word'], s['word']), 'why': s['why']} for s in r.get('stops') or []] + slow(r)) for r in a.rows['leads'].values() if r.get('state') != 'closed' and r.get('value')]
+    order = lambda r: 2 if any(s['word'] == STOPS['worse'] for s in r['stops']) else 1 if r['stops'] else 0
+    return sorted(rows, key=lambda r: (order(r), -(r.get('score') or 0), -r['value'], r['id']))
+
+
+STOPS = {'worse': 'measured worse', 'busy': 'card in use', 'heat': 'too hot', 'gone': 'card moved', 'slow': 'too slow'}
+
+
+def stops(a, model, cards, watts=None):
+    """why a recipe of this model on these cards is not GO, one line each: {'word': of STOPS, 'why'}. It fits is for others to say. watts: what
+    its speed was read at, by the kind of card; not said is no reason"""
+    out, r = [], worse(a, model)
+    if r:
+        out.append({'word': 'worse', 'why': '%s: %.3g times that of %s (%s)' % (r['job'], r['value'], r['against'], r['when'])})
+    for c in dict.fromkeys(cards):
+        now = [s for s in a.rows['recipes'].values() if s.get('card') == c and s.get('since') and not s.get('until') and not s.get('idle')]
+        if now:
+            out.append({'word': 'busy', 'why': 'the card serves %s' % now[0]['what']})
+        h, w = holds(a, c), (watts or {}).get((a.rows['cards'].get(c) or {}).get('kind'))
+        if h and w and w > h['watts']:
+            out.append({'word': 'heat', 'why': 'its speed was read at %g W, the cooling holds %g W' % (w, h['watts'])})
+    return out
+
+
+def climb(a, b, today):
+    """one card's climb for a picture: every measured speed of one kind of work with one model (the kind and model of its best ever),
+    the best so far as steps, the speed changes kept on this kind of card that brought no number, and what runs now when it is a number of the same
+    kind. Only numbers of the record: also the one a change was measured against, read the same day (was). A run that may not lead (but) is drawn
+    but steps only when nothing else is there"""
+    top = b['heads'][0] if b['heads'] else None
+    if not top:
+        return None
+    same = lambda r: all(r.get(k) == top.get(k) for k in ('job', 'unit', 'model'))
+    dots = sorted((r for r in a.rows['runs'].values() if r.get('card') == b['card']['id'] and r.get('value') is not None and not r.get('set_aside') and not r.get('quiet') and same(r)), key=lambda r: (r['when'], r['id']))
+    dots = sorted([dict(r, id=r['id'] + '.before', value=r['before'], before=None, slowest=None, was=True) for r in dots if r.get('before')] + dots, key=lambda r: (r['when'], not r.get('was')))
+    steps = []
+    for r in leading(a, dots):
+        if not steps or ahead(r, steps[-1]):
+            steps = [s for s in steps if s['when'][:10] != r['when'][:10] or s.get('was') and not r.get('was')] + [r]
+    ticks = [r['id'] for r in a.rows['levers'].values() if r['state'] == 'kept' and a.ours(r) and cards_of(r) == [b['card']['kind']] and (r['goal'] == 'speed' or 'speed' not in a.goals)
+             and str(r.get('when') or '')[:10] <= today and not numbers(a, r['id'])]
+    now = next((s['at'] for s in b['now'] if s['at']), None)
+    return {'dots': dots, 'steps': [r['id'] for r in steps], 'ticks': ticks, 'now': now['id'] if now and same(now) else None}
+
+
+def came(a, r):
+    """how many times as good a settled or measured try came out, from its own numbers or from the result of its forecast; None: no number.
+    A number that is no comparison (points, a bare speed) is not one"""
+    if (r.get('gain') or {}).get('x'):
+        return r['gain']['x']
+    for f in a.rows['forecasts'].values() if r.get('id') else ():
+        if f.get('lever') == r['id'] and f.get('measured') is not None and f['unit'] in ('x', '% change'):
+            x = factor(f, f['measured'])
+            return x and float('%.4g' % (1 / x if f.get('better') == 'less' else x))
+    return None
+
+
+def _tokens(s):
+    return {w for w in re.findall(r'[a-z][a-z0-9-]{2,}|\d+\.\d+', str(s or '').lower())}
+
+
+def _words(a):
+    """the words of each lever's name, and how rare each is; kept with the atlas, whose record does not change while a page is made"""
+    n = len(a.rows['levers'])
+    if getattr(a, '_named', (None,))[0] != n:
+        tokens = {i: _tokens(r.get('what')) for i, r in a.rows['levers'].items()}
+        df = collections.Counter(w for t in tokens.values() for w in t)
+        a._named = (n, tokens, {w: 1 / c for w, c in df.items()})
+    return a._named[1:]
+
+
+def alike(a, row):
+    """tries of the same kind (same goal, same place of change) that were settled: how many were kept, what the kept ones gained,
+    and the three nearest: most rare words of its name in common, a word more for the same kind of card, then the newest"""
+    same = [r for r in a.rows['levers'].values() if r['state'] in SETTLED and r['id'] != row.get('id')
+            and r['goal'] == row.get('goal') and r['means'] == row.get('means')]
+    gains = sorted(r['gain']['x'] for r in same if r['state'] == 'kept' and (r.get('gain') or {}).get('x'))
+    mine = set(cards_of(row))
+    tokens, rare = _words(a)
+    words = tokens.get(row.get('id')) or _tokens(row.get('what'))
+    near = sorted(newest(same), key=lambda r: -sum(rare[w] for w in words & tokens[r['id']]) - (.3 if mine & set(cards_of(r)) else 0))
+    told = {'n': len(same), 'kept': sum(r['state'] == 'kept' for r in same), 'gains': len(gains), 'middle': round(statistics.median(gains), 3) if gains else None}
+    if a.meta.get('counted'):   # a record that tells a part of its tries says how often each kind helped over all of them
+        told = a.meta['counted']['settled'].get('%s/%s' % (row.get('goal'), row.get('means'))) or dict(told, n=0, kept=0, gains=0, middle=None)
+    return dict(told, near=[r['id'] for r in near[:3]])
+
+
+def why(a, r, like):
+    """why this try, and what it costs, each in one sentence for a person"""
+    kind = 'This kind (%s, for %s)' % (str(a.means.get(r['means'], r['means'])).split(' (')[0].lower(), str(a.goals.get(r['goal'], r['goal'])).lower())
+    mine = set(cards_of(r))
+    here = [x for x in a.rows['levers'].values() if x['id'] != r.get('id') and x['goal'] == r['goal'] and x['means'] == r['means'] and mine & set(cards_of(x))]
+    if like['n']:
+        out = '%s was kept %d of %s%s' % (kind, like['kept'], '%d times' % like['n'] if like['n'] > 1 else 'one time', ' and gained %.2g times at the middle' % like['middle'] if like['gains'] > 2 else '')
+    else:
+        out = '%s was never settled before' % kind
+    if mine:
+        done = [x for x in here if x['state'] in SETTLED]
+        out += '; %s.' % ('never tried on this card' if not here else ('on this card kept %d of %d' % (sum(x['state'] == 'kept' for x in done), len(done)) if done else 'on this card nothing settled yet')
+                          + (', %d not settled' % (len(here) - len(done)) if len(here) > len(done) else ''))
+    else:
+        out += '.'
+    return out, r.get('cost') or a.costs.get(r['means']) or ''
+
+
+def factor(f, v):
+    """a number of a forecast as times; None when its unit cannot say (points can start at nothing)"""
+    v = 1 + v / 100 if f['unit'] == '% change' else v
+    return None if 'points' in f['unit'] or v <= 0 else v
+
+
+def misses(f):
+    """(how far the result lies from the number said, in percent of it, or None; was the result worse than said)"""
+    said, got = factor(f, f['value']), factor(f, f['measured'])
+    return abs(got / said - 1) * 100 if said and got else None, f['measured'] > f['value'] if lower_is_better(f['unit'], f.get('better')) else f['measured'] < f['value']
+
+
+def usual(a, means):
+    """how far off our forecasts of this kind of change were: every one that has a result, one number a change"""
+    rows = [f for f in a.rows['forecasts'].values() if a.ours(f) and isinstance(f.get('measured'), (int, float))
+            and (f.get('means') or (a.rows['levers'].get(f.get('lever')) or {}).get('means')) == means]
+    off = [misses(f) for f in rows]
+    far = [x for x, _ in off if x is not None]
+    return {'n': len(rows), 'inside': sum(f['low'] <= f['measured'] <= f['high'] for f in rows), 'much': sum(w for _, w in off), 'off': statistics.median(far) if far else None}
+
+
+def trust(u):
+    """usual() in one sentence for a person"""
+    if not u['n']:
+        return 'No forecast for this kind has a result yet, so nobody can say how far off we are.'
+    if u['n'] < ENOUGH:
+        return 'Only %s for this kind %s a result, %d inside the range: too few to say how far off we usually are.' % ('one forecast' if u['n'] == 1 else '%d forecasts' % u['n'], 'has' if u['n'] == 1 else 'have', u['inside'])
+    return 'Our forecasts for this kind: %d of %d inside the range%s; %d promised too much.' % (u['inside'], u['n'], ', usually %s off' % (('%.0f %%' if u['off'] >= 10 else '%.1f %%') % u['off']) if u['off'] is not None else '', u['much'])
+
+
+def worth(like, f=None):
+    """the order of next: the share kept (one kept and one closed try added, so one win does not make a rule) times what the frozen
+    forecast says, or else what the kept ones gained, less when few of them carry a number. For ordering only; never shown"""
+    x = factor(f, f['value']) if f and f['unit'] in ('x', '% change') else None
+    gain = math.log(max(1 / x if f and f.get('better') == 'less' else x, 1.001)) if x else math.log(max(like['middle'] or 1, 1.02)) * (like['gains'] + 1) / (like['gains'] + 4)
+    return (like['kept'] + 1) / (like['n'] + 2) * gain
+
+
+def elsewhere(a):
+    """kept with a number on one kind of card, and nothing of that kind ever tried on another card we have"""
+    levers = list(a.rows['levers'].values())
+    tried = {(k, r['goal'], r['means']) for r in levers for k in cards_of(r)}
+    out = []
+    for kind in dict.fromkeys(c['kind'] for c in a.rows['cards'].values() if a.ours(c) and c['kind'] != 'cpu'):
+        seen = set()
+        for r in sorted((r for r in levers if r['state'] == 'kept' and (r.get('gain') or {}).get('x') and len(cards_of(r)) == 1),
+                        key=lambda r: -r['gain']['x']):
+            k = (kind, r['goal'], r['means'])
+            if kind in cards_of(r) or k in tried or k in seen or r['means'] == 'other':
+                continue
+            seen.add(k)
+            out.append({'kind': 'idea', 'id': 'idea-%s-%s' % (kind, r['id'].split('/')[-1]), 'cards': [kind], 'goal': r['goal'], 'means': r['means'],
+                        'do': 'Try it on the %s too: %s' % (a.kinds.get(kind, kind), r.get('plain') or r['what']),
+                        'what': '%s for %s: no try on this card is recorded' % (a.means.get(r['means'], r['means']), str(a.goals.get(r['goal'], r['goal'])).lower()), 'from': r['id'], 'when': r.get('when')})
+    return out
+
+
+def taken(r, today):
+    """somebody holds it and says to be done within a week: who, by. A day that has passed holds nothing"""
+    left = _days(today, str(r.get('by') or '')) if r.get('who') else None
+    return left is not None and 0 <= left <= 7
+
+
+def next_(a, today):
+    """-> {'rows': what to try next in order, 'silent': open levers nobody touched for QUIET_DAYS, 'ideas': worked elsewhere}"""
+    rows, silent = [], []
+    for p in a.rows['plans'].values():
+        if p['state'] == 'closed' or not a.ours(p):
+            continue
+        done = {x for q in a.rows['plans'].values() for s in q['steps'] if s['state'] == 'passed'
+                for x in ([s['id']] if q is p else []) + [q['id'] + ':' + s['id']]}
+        for s in p['steps']:
+            quiet = _days(str(s.get('when') or ''), today) if s['state'] == 'running' else 0
+            if s['state'] == 'running' or s['state'] == 'todo' and set(s.get('needs') or []) <= done:
+                rows.append({'kind': 'step', 'id': p['id'] + ':' + s['id'], 'plan': p['id'], 'cards': cards_of(p), 'goal': p.get('for'),
+                             'means': s.get('means') or p.get('means') or 'other', 'what': s['do'], 'do': s.get('act'), 'bar': s.get('bar'), 'stop': s.get('stop'), 'note': s.get('note'), 'proof': s.get('proof'),
+                             'when': s.get('when'), 'cost': s.get('cost'), 'who': s.get('who'), 'by': s.get('by'), 'running': s['state'] == 'running' and quiet is not None and quiet <= RUNNING_DAYS,
+                             'quiet': quiet if quiet is None or quiet > RUNNING_DAYS else None})
+    for r in newest(a.rows['levers'].values()):
+        if r['state'] != 'open' or not a.ours(r):
+            continue
+        age = _days(str(r.get('when') or ''), today)
+        (silent if age is None or age > QUIET_DAYS else rows).append(dict(r, kind='lever', running=False) if age is not None and age <= QUIET_DAYS else r)
+    ideas = elsewhere(a)
+    known, waits = {}, {f['lever']: f for f in a.rows['forecasts'].values() if f.get('lever') and f.get('measured') is None}
+    for r in rows + ideas:
+        r['like'] = alike(a, r)
+        r['because'], r['cost'] = why(a, r, r['like'])
+        u = known.setdefault(r['means'], usual(a, r['means']))
+        r['trust'], r['off'] = trust(u), u['off'] if u['n'] >= ENOUGH else None
+        r['forecast'] = waits.get(r['id'])
+    # work that runs already, then what somebody holds for this week, then what has a measurement of its own, then the order of worth()
+    for r in rows:
+        r['taken'] = taken(r, today)
+    rows.sort(key=lambda r: (not r['running'], not r['taken'], str(r['by']) if r['taken'] else '', bool(r.get('quiet')), not (r.get('measured') or r['kind'] == 'step'), -worth(r['like'], r['forecast'])))
+    # an idea is ordered by its own gain, shrunk by how often its kind was kept
+    ideas.sort(key=lambda r: -((r['like']['kept'] + 1) / (r['like']['n'] + 2) * math.log(a.rows['levers'][r['from']]['gain']['x'])))
+    # the best idea for each kind of change first, then the second card of each, so one win does not fill the list
+    seen = collections.Counter()
+    for r in ideas:
+        r['_turn'] = seen[r['from']]
+        seen[r['from']] += 1
+    ideas.sort(key=lambda r: r['_turn'])
+    return {'rows': rows, 'silent': silent, 'ideas': ideas}
+
+
+def tools(a, at):
+    """the calculators and gates of this house that belong here; at: try, fits, card or forecasts"""
+    return [t for t in a.tools if t.get('at') == at and t.get('line')]
+
+
+def like_words(a, words, limit=12):
+    """records whose text holds the words, rare words first"""
+    text = lambda r: ' '.join(str(r.get(k) or '') for k in ('id', 'what', 'goal', 'means', 'note', 'why', 'model', 'engine', 'job', 'cards', 'card')).lower()
+    docs = [(n, r, text(r)) for n in ('levers', 'plans', 'runs', 'recipes', 'leads') for r in a.rows[n].values()]
+    q = [w for w in re.findall(r'[\w.-]+', words.lower()) if len(w) > 1]
+    df = {w: sum(w in t for _, _, t in docs) for w in q}
+    scored = [(sum(1 / (1 + df[w]) for w in q if w in t), sum(w in t for w in q), n, r) for n, r, t in docs]
+    hits = sorted((s for s in scored if s[1]), key=lambda s: (-s[1], -s[0], s[3].get('when') or ''))
+    return [(n, r) for _, _, n, r in hits[:limit]]
+
+
+def models(a):
+    """[(model, its recipes)], the model with the newest recipe first; a recipe names its model by id"""
+    of = collections.defaultdict(list)
+    for r in a.rows['recipes'].values():
+        if r.get('state') and r.get('model') in a.rows['models']:
+            of[r['model']].append(r)
+    return sorted(((m, of[i]) for i, m in a.rows['models'].items() if of[i] or packs(a, i)), key=lambda t: max((str(r.get('when') or '') for r in t[1]), default=''), reverse=True)
+
+
+def packs(a, model):
+    """the files a model comes in, the largest first"""
+    return sorted((p for p in a.rows['packs'].values() if p['model'] == model), key=lambda p: -(p.get('gb') or 0))
+
+
+def descent(rows):
+    """[(recipe, how far in)]: every recipe under the one it came from. The branch with the most after it goes on in the same column, below the
+    others, which stand further in; one that came from several stands under the one with the longest history"""
+    by, deep, kids, out, seen = {r['id']: r for r in rows}, {}, collections.defaultdict(list), [], set()
+    parents = lambda r: [p for p in r.get('parents') or [] if p in by]
+
+    def depth(i, way=()):
+        if i not in deep:
+            deep[i] = 1 + max([depth(p, way + (i,)) for p in parents(by[i]) if p not in way and p != i], default=-1)
+        return deep[i]
+    roots = []
+    for r in rows:
+        up = parents(r)
+        kids[max(up, key=depth)].append(r['id']) if up else roots.append(r['id'])
+    size = {}
+
+    def count(i, way=()):
+        if i not in size:
+            size[i] = 1 + sum(count(k, way + (i,)) for k in kids[i] if k not in way)
+        return size[i]
+    todo = [(i, 0) for i in reversed(roots)]
+    while todo:
+        i, far = todo.pop()
+        if i in seen:
+            continue
+        seen.add(i)
+        out.append((by[i], far))
+        main = max(kids[i], key=count, default=None)
+        todo += [(k, far + (k != main)) for k in [main] * (main is not None) + [k for k in reversed(kids[i]) if k != main]]
+    return out + [(r, 0) for r in rows if r['id'] not in seen]   # a ring of parents has no first one
+
+
+MAKERS = {'nvidia': 'NVIDIA', 'amd': 'AMD', 'intel': 'Intel', 'apple': 'Apple'}
+CHANGES = 'What a change brings'
+BESIDE = 'Processor helps'
+LAST = 10   # so many of the newest say how well it goes now
+
+
+def held(f):
+    """did what was measured lie inside the range said before"""
+    return f['low'] <= f['measured'] <= f['high']
+
+
+def family(a, f):
+    """whose hardware a forecast was about: the maker of its card. A line may name the maker itself, for a card that is in no computer of the atlas
+    (a rented one). What a change will bring is another art than how fast a card is, and stands by itself: on 2026-12-26 four misses of tries on one
+    Intel card read as if every speed said for an Intel card were wrong. A model that lies partly in main memory (beside) is worked on there by the processor,
+    which other programs keep busy too: 8 of its last 10 speeds were missed on a card whose own last 10 all held"""
+    if f.get('lever'):
+        return CHANGES
+    if f.get('beside'):
+        return BESIDE
+    card = a.rows['cards'].get(f.get('card'))
+    maker = f.get('maker') or (card or {}).get('maker')
+    return MAKERS.get(maker, maker) or ('No card' if not card else 'Processor' if card['kind'] in ('cpu', 'none') else card['name'])
+
+
+def width(a, unit):
+    """how wide a range in this unit had to be for 8 of 10 of our results: (how many have a result, that distance). In points and the like it is a
+    distance from the number said, in all others the share of it"""
+    rows = [f for f in a.rows['forecasts'].values() if a.ours(f) and not f.get('_raw') and f['unit'] == unit and isinstance(f.get('measured'), (int, float)) and ('points' in unit or f['value'])]
+    off = sorted(abs(f['measured'] - f['value']) / (1 if 'points' in unit else abs(f['value'])) for f in rows)
+    return len(off), off[max(0, math.ceil(.8 * len(off)) - 1)] if off else None
+
+
+def forecasts(a):
+    """how good the forecasts were: scored ones inside their own range, and the day of the newest. lately: those with a result since the day the
+    atlas names (forecasts_since), else all of them; by whose hardware it was, the worst first, each miss with its cause where one is written down"""
+    if a.meta.get('counted'):
+        return a.meta['counted']['forecasts']
+    rows = [f for f in a.rows['forecasts'].values() if a.ours(f)]
+    scored = [f for f in rows if isinstance(f.get('measured'), (int, float))]
+    kinds, since = {k: usual(a, k) for k in a.means}, a.meta.get('forecasts_since') or ''
+    late, by = [f for f in scored if not f.get('_raw') and str(f.get('scored') or f['when'])[:10] >= since], {}
+    for f in late:
+        by.setdefault(family(a, f), []).append(f)
+    lately = {'since': since, 'n': len(late), 'inside': sum(map(held, late)), 'by': [
+        {'name': k, 'n': len(fs), 'inside': sum(map(held, fs)), **({'ten': sum(map(held, fs[-LAST:]))} if len(fs) >= LAST and k != CHANGES else {}), 'last': [dict({k: f[k] for k in ('value', 'low', 'high', 'measured')}, on='/'.join(cards_of(f))) for f in fs[-LAST:]], 'missed': [{k: f.get(k) for k in ('what', 'value', 'low', 'high', 'unit', 'measured', 'missed') if f.get(k) is not None} for f in fs if not held(f)]}
+        for k, fs in sorted(by.items(), key=lambda t: (sum(map(held, t[1])) / len(t[1]), -len(t[1]), t[0]))]} if late else None
+    return {'lately': lately, 'n': len(rows), 'scored': len(scored), 'inside': sum(map(held, scored)),
+            'kinds': [dict(u, means=k, text=trust(u)) for k, u in sorted(kinds.items(), key=lambda t: -t[1]['n']) if u['n']], 'waiting': [f['id'] for f in rows if f.get('lever') and f.get('measured') is None],
+            'newest': max((str(f['when'])[:10] for f in rows), default='')}
+
+
+def counts(a):
+    if a.meta.get('counted'):
+        return a.meta['counted']['counts']
+    c = collections.Counter(r['state'] for r in a.rows['levers'].values() if a.ours(r))
+    return {'levers': sum(c.values()), **{s: c[s] for s in ('open', 'kept', 'closed', 'noted')}, 'runs': sum(a.ours(r) for r in a.rows['runs'].values())}

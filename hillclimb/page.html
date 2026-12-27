@@ -1,0 +1,637 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Homelab Hillclimb: /*TITLE*/</title>
+<style>
+:root { color-scheme: light dark; --bg: #fcfcfb; --line: #e1e0d9; --ink: #0b0b0b; --ink2: #52514e; --dim: #6f6e69; --mark: #a3a29a; --faint: #cfcec7; --best: #2a78d6; --link: #1c5cab; --tip: #0b0b0b; --tipink: #fcfcfb; }
+@media (prefers-color-scheme: dark) { :root { --bg: #1a1a19; --line: #33332f; --ink: #f0efec; --ink2: #c3c2b7; --dim: #98978e; --mark: #7d7c74; --faint: #4a4a45; --best: #3987e5; --link: #6da7ec; --tip: #f0efec; --tipink: #0b0b0b; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow-wrap: anywhere; }
+.wrap { max-width: 1060px; margin: 0 auto; padding: 0 16px 32px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; padding-top: 12px; }
+h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
+h2 { font-size: 15px; margin: 0; font-weight: 650; }
+p { margin: 6px 0; max-width: 75ch; }
+a { color: var(--link); }
+.sub, .none { color: var(--dim); font-size: 13px; }
+.filters { display: flex; gap: 14px; margin-left: auto; }
+input, select, button { font: inherit; font-size: 13px; color: var(--ink2); background: none; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 4px 0; min-height: 32px; }
+input { width: 10em; min-width: 0; } select { max-width: 9em; } option { color: #0b0b0b; background: #fcfcfb; }
+button { cursor: pointer; border: 0; color: var(--link); min-height: 34px; margin-right: 20px; }
+:focus-visible { outline: 2px solid var(--best); outline-offset: 2px; }
+section { margin-top: 20px; }
+ul { list-style: none; margin: 0; padding: 0; }
+.rows > li { border-top: 1px solid var(--line); }
+summary { cursor: pointer; list-style: none; } summary::-webkit-details-marker { display: none; }
+.head { display: grid; align-items: end; color: var(--dim); font-size: 12px; padding: 0 0 3px; }
+.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+svg { display: block; width: 100%; overflow: visible; } svg text { fill: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+.hit { fill: transparent; } .hit:hover { fill: var(--best); fill-opacity: .15; }
+/* a card: name, climb, best ever, what runs now */
+.c { display: grid; grid-template-columns: 11em minmax(0, 1fr) 3em 4.6em 4.6em; gap: 0 14px; align-items: center; padding: 5px 0; min-height: 36px; } #best .head { padding-top: 12px; } #best h2 { white-space: nowrap; } #best .head:first-child { padding-top: 0; }
+#held { font-size: 14px; color: var(--ink2); margin-top: 8px; } #held summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; min-height: 34px; } #held .all { display: inline-flex; gap: 18px; } #held b { font-size: 17px; font-weight: 650; color: var(--ink); } #held .who { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--dim); white-space: nowrap; }
+.c b { font-weight: 600; } .c .kind { display: block; color: var(--dim); font-size: 12.5px; }
+.head.c .now { font-size: inherit; color: inherit; } .thing .c .now { display: none; } .thing .c { grid-template-columns: 11em minmax(0, 1fr) 0 9em; }
+.c .top { font-size: 21px; font-weight: 650; letter-spacing: -.01em; } .c .now { color: var(--ink2); font-size: 14px; }
+.key { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--best); margin-right: 5px; } .key.o { background: none; border: 1.5px solid var(--ink2); }
+.note { display: inline-block; color: var(--dim); font-size: 12px; min-width: 16px; padding: 4px 3px; margin: -4px -3px -4px 0; text-align: center; vertical-align: super; line-height: .8; cursor: help; }
+/* a try to make: name, kept of tried, usual gain, cost */
+.t { display: grid; grid-template-columns: minmax(0, 1fr) 6em 5.4em 220px 4em; gap: 0 14px; align-items: center; padding: 6px 0; min-height: 34px; }
+.t .where { color: var(--dim); font-size: 13px; }
+/* a settled try: day, card, name, how it ended */
+.r { display: grid; grid-template-columns: 3.7em 6.4em minmax(0, 1fr) 7.4em; gap: 0 10px; align-items: baseline; padding: 6px 0; min-height: 34px; }
+.s { display: grid; grid-template-columns: minmax(0, 1fr) 5.4em 3.4em; gap: 0 14px; align-items: center; padding: 6px 0; min-height: 34px; } .go { color: var(--link); } .r .day, .r .where { color: var(--dim); font-size: 13px; } .head.e { grid-template-columns: 1fr auto; }
+/* a model and its recipes */
+.m { display: grid; grid-template-columns: minmax(0, 1fr) 8em 5.4em 3.4em; gap: 0 14px; align-items: center; padding: 6px 0; min-height: 34px; } .m .where { color: var(--dim); font-size: 13px; }
+.p > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; align-items: baseline; padding: 5px 0; } .p { border-left: 1px solid var(--line); padding-left: 9px; } .p .name { font-size: 14px; color: var(--ink); }
+/* a point on a shared scale: name, picture, number */
+.pt { display: grid; grid-template-columns: minmax(0, 1fr) 240px 66px 110px; gap: 0 14px; align-items: center; padding: 5px 0; min-height: 34px; } .pt .kind { display: block; color: var(--dim); font-size: 12.5px; }
+.shut { display: inline-block; } .shut + .shut { margin-top: 0; }
+#held:has(~ #one:not([hidden])) { display: none; } #card.asks { max-width: 17em; color: var(--ink); font-size: 14px; border-bottom-color: var(--ink2); } .pt .top { font-size: 18px; font-weight: 650; } #run select { font-size: 13px; min-height: 28px; } #run .holds { margin: 4px 0 8px; font-size: 14px; } #run .holds select { font-size: 14px; font-weight: 650; } #run .pt { padding-bottom: 2px; } .line { display: block; margin: 0 0 9px; user-select: all; } .line span { white-space: nowrap; }
+.of { grid-column: 1 / 3; } .head .kind, .p .kind { display: block; color: var(--dim); font-size: 12.5px; }
+/* what fits: file, one chat, several, how sure */
+.f { display: grid; grid-template-columns: minmax(0, 1fr) 7.5em 8em 6.5em; gap: 0 14px; align-items: baseline; padding: 6px 0; min-height: 34px; } .f .kind { display: block; color: var(--dim); font-size: 12.5px; } .f b { font-weight: 600; }
+.ask { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0 8px; } .ask select { max-width: 15em; color: var(--ink); } .ask button { margin: 0; padding: 4px 9px; min-width: 34px; color: var(--ink2); } .ask button[aria-pressed=true] { color: var(--ink); font-weight: 650; box-shadow: inset 0 -2px var(--best); }
+.ask span { display: inline-flex; align-items: center; flex-wrap: wrap; } .ask i { font-style: normal; color: var(--dim); font-size: 13px; margin-right: 6px; }
+.w { display: grid; gap: 0 2px; align-items: center; min-height: 34px; --cell: 66px; } .w button { margin: 0; padding: 7px 0; color: var(--dim); font-size: 13px; text-decoration: none; } .w button b { color: var(--ink); font-weight: 600; } .w button[aria-expanded=true] { box-shadow: inset 0 -2px var(--best); } h2 small { white-space: nowrap; font-weight: 400; font-size: 12px; color: var(--dim); margin-left: 6px; }
+.name { display: block; } summary:hover .name, summary:hover b { text-decoration: underline; text-decoration-color: var(--mark); text-underline-offset: 3px; }
+.body { padding: 2px 0 14px; font-size: 14px; color: var(--ink2); } .body p { max-width: 78ch; } .body b { color: var(--ink); }
+dl { display: grid; grid-template-columns: 5.6em minmax(0, 1fr); gap: 6px 10px; margin: 8px 0; max-width: 78ch; } dt { color: var(--dim); font-size: 13px; } dd { margin: 0; color: var(--ink); }
+.miss { display: grid; grid-template-columns: minmax(0, 1fr) 6em 6em; gap: 0 10px; align-items: baseline; max-width: 78ch; } #held .miss .n { font-size: 14px; white-space: nowrap; }
+.near { margin: 4px 0 8px; } .near li { padding: 3px 0; font-size: 14px; }
+.proof a, .near a { display: inline-block; padding: 3px 0; }
+code { font: 13px/1.5 ui-monospace, monospace; color: var(--ink2); }
+.speed { display: grid; grid-template-columns: 7.6em 1fr auto; gap: 2px 10px; align-items: center; margin: 8px 0 2px; font-size: 14px; }
+.speed .bar { height: 8px; border-radius: 0 4px 4px 0; background: var(--mark); min-width: 2px; } .speed .v { font-variant-numeric: tabular-nums; text-align: right; }
+.how > summary { padding: 7px 0; color: var(--link); font-size: 13.5px; }
+#tip { position: fixed; z-index: 9; max-width: min(340px, 92vw); background: var(--tip); color: var(--tipink); font-size: 13px; line-height: 1.4; padding: 7px 10px; border-radius: 6px; pointer-events: none; white-space: pre-line; }
+#was { color: var(--ink2); font-size: 13px; margin: 4px 0; }
+#late { color: var(--ink2); font-size: 13px; margin-top: 4px; }
+footer { margin-top: 18px; color: var(--dim); font-size: 13px; }
+@media (max-width: 760px) {
+  .wrap { padding: 0 14px 24px; } .filters { width: 100%; margin: 4px 0 0; flex-wrap: wrap; gap: 4px 14px; } #card.asks { width: 100%; max-width: none; font-size: 16px; } .filters input { flex: 1; } .filters select { width: 6.4em; }
+  section { margin-top: 14px; }
+  .c { grid-template-columns: 6.6em minmax(0, 1fr) 2.6em 3.6em 3em; gap: 0 8px; } .thing .c { grid-template-columns: 7em minmax(0, 1fr) 0 7em; } .c .top { font-size: 18px; }
+  #held .all { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 34px; } #held .who { justify-content: space-between; }
+  .t { grid-template-columns: minmax(0, 1fr) 54px 92px; gap: 0 10px; } .t .where, .t > :last-child { display: none; }
+  .m { grid-template-columns: minmax(0, 1fr) 54px 3.8em; } .m .where { display: none; }
+  .w { --cell: 37px; } .w button { font-size: 12px; } .w > span:first-child { font-size: 13.5px; line-height: 1.25; } .head.w { font-size: 11px; }
+  .pt { grid-template-columns: minmax(0, 1fr) 100px 48px 62px; gap: 0 10px; } .pt .n { white-space: normal; }
+  .f { grid-template-columns: minmax(0, 1fr) 72px 92px 62px; gap: 0 8px; } .f .n { white-space: normal; } .ask { gap: 2px 12px; } .ask select { max-width: 11.5em; }
+  .r { grid-template-columns: 3.4em minmax(0, 1fr) auto; gap: 0 8px; } .r .where { display: none; }
+  .t .name { white-space: normal; font-size: 14px; line-height: 1.3; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<h1>Homelab Hillclimb</h1>
+<div class="sub" id="sum"></div>
+<div class="filters">
+<select id="card" aria-label="Your card"></select>
+<input type="search" id="q" placeholder="Search" aria-label="Search every try">
+<select id="goal" aria-label="Goal"></select>
+</div>
+</header>
+<section id="run" hidden></section>
+<div id="held"></div>
+<div id="was" role="note" hidden></div>
+<div id="late" role="status" hidden></div>
+<section id="found" hidden></section>
+<section id="one" hidden></section>
+<main id="main"><p>This page needs JavaScript. The same answers: <code>python3 -m hillclimb next</code></p></main>
+<footer id="foot"></footer>
+</div>
+<div id="tip" role="tooltip" hidden></div>
+<script id="data" type="application/json">/*DATA*/</script>
+<script>
+'use strict';
+const D = JSON.parse(document.getElementById('data').textContent);
+const $ = id => document.getElementById(id);
+const E = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const cap = s => s && !/^[a-z]+[A-Z]/.test(s) ? s[0].toUpperCase() + s.slice(1) : s || '';   // vLLM stays vLLM
+const num = x => String(+(+x).toPrecision(4));
+const three = x => x >= 1000 ? num(x) : String(+(+x).toPrecision(3));   // enough for a glance; the opened row has the whole number
+const short = i => i.slice(i.indexOf('/') + 1);
+const many = (n, one, more) => n + ' ' + (n === 1 ? one : more);
+const kindName = k => D.kinds[k] || k;
+const loaded = {};
+const small = matchMedia('(max-width: 760px)').matches;
+const shown = { tried: 0, wanted: 0, pairs: 0, across: 0, last: D.best.length < 4 ? 3 : 0, closed: 0, next: small && D.best.length > 3 ? 0 : 3, own: 0, ideas: 0, silent: 0, models: 0, fits: 0 };
+const cut = (s, n) => { s = String(s || ''); return s.length <= n ? s : s.slice(0, n).replace(/\s+\S*$/, '') + ' ...'; };
+const day = d => { if (!d) return 'no day recorded'; const t = new Date(d + 'T12:00:00'); return isNaN(t) ? d : t.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
+const href = h => /^(https?:\/\/|[\w.\/-]+(#[\w.\/-]*)?$)/.test(h || '') ? h : '';
+
+const thing = D.best.length > 0 && D.best.every(b => b.card.thing);   // a climb on anything but a card: no cards, no agents, nothing that runs now
+const stamp = r => r.span || day(r.when);
+const agents = r => !r.agents ? '' : r.agents === 1 ? thing ? '' : 'one agent' : (r.from ? r.from + ' to ' : '') + r.agents + ' agents';
+const low = s => s ? s[0].toLowerCase() + s.slice(1) : '';
+const speed = r => num(r.value) + ' ' + r.unit + (agents(r) ? ', ' + agents(r) : '');
+const gave = r => cap(r.job) + ': ' + (r.before ? num(r.before) + ' to ' : '') + speed(r);
+const said = f => num(f.value) + ' ' + (f.unit === 'x' ? 'times' : f.unit) + ', ' + num(f.low) + ' to ' + num(f.high);
+const title = r => r.plain || r.what;
+function likeText(r) {
+  const k = r.like, kind = (D.means[r.means] || 'Other') + (r.goal ? ' for ' + (D.goals[r.goal] || r.goal).toLowerCase() : '');
+  return !k || !k.n ? kind + ': no such try is settled yet.' : kind + ': ' + k.kept + ' of ' + many(k.n, 'try', 'tries') + ' kept' + (k.gains ? ', middle gain ' + num(k.middle) + ' times (' + many(k.gains, 'number', 'numbers') + ').' : '.');
+}
+const first = r => cap(r.why || String(r.note || '').replace(/^(MEASURED|DERIVED|READ|TRACED|INFERRED|PREDICTED)\b[^:.]{0,60}:\s*/, ''));
+function ref(id) {
+  const n = D.names[id]; if (!n) return '';
+  return '<li><a href="#' + E(short(id)) + '">' + E(cap(n[6] || n[0])) + (!n[6] && n[0].length >= 140 ? ' ...' : '') + '</a> <span class="why">' + E([day(n[1]), n[3].map(kindName).join(', '), n[2] === 'noted' ? 'measured' : n[2], n[5] ? num(n[5]) + ' times' : ''].filter(Boolean).join(', ')) + '</span></li>';
+}
+function proof(list) {
+  return list && list.length ? '<p class="proof">Proof: ' + list.map(p => href(p.href) ? '<a href="' + E(p.href) + '">' + E(p.text) + '</a>' : E(p.text)).join('<br>') + '</p>' : '<p class="why">No proof is named.</p>';
+}
+const link = list => { const p = (list || []).find(p => href(p.href)) || (list || [])[0]; return !p ? 'no proof named' : href(p.href) ? '<a href="' + E(p.href) + '">Proof</a>' : E(/kept private/.test(p.text) ? cap(p.text) : 'Proof: ' + p.text); };
+function body(r) {
+  const par = (h, t) => t ? '<p><b>' + h + '</b> ' + E(t) + '</p>' : '';
+  return (r.plain ? '<p><b>' + (r.do ? 'So far: ' : '') + E(r.plain) + '</b></p>' + par('In its own words:', r.what) : '<p>' + E(cap(r.what)) + '</p>') + (r.numbers || []).map(x => par('Measured,', day(x.when) + '. ' + gave(x) + (x.limit ? ' (' + x.limit + ')' : '') + '.' + (x.note ? ' ' + x.note : ''))).join('') + par('Gain:', r.gain && r.gain.text) + par('Why:', r.why) + (r.note ? '<p>' + E(r.note) + '</p>' : '') +
+    planOf(r) + par('Passes when:', r.bar) + par('Stops when:', r.stop) + par('Opens again when:', r.reopen) +
+    (r.from ? '<p><b>Where it worked:</b></p><ul class="near">' + ref(r.from) + '</ul>' : '') +
+    (r.like && r.like.n ? '<p><b>Nearest tries that are settled.</b> ' + E(likeText(r)) + '</p><ul class="near">' + r.like.near.map(ref).join('') + '</ul>' : '') +
+    proof(r.proof) + (r.kind || r.state === 'open' ? house('try') : '') + (r.id.includes(':') ? '' : '<p><code>hillclimb show ' + E(short(r.id)) + '</code></p>');
+}
+const house = at => (D.tools || []).filter(t => t.at === at).map(t => '<p>' + E(t.does || 'See too') + ': <code>' + E(t.line) + '</code></p>').join('');   // calculators and gates of this house, where a climber needs them
+function planOf(r) {   // a step stands in an order of steps; the whole of it, and what waits for what
+  const p = D.plans[r.plan]; if (!p) return '';
+  const word = s => s.state === 'todo' && (s.needs || []).length ? 'waits for ' + s.needs.map(short).join(', ') : { todo: 'ready', passed: 'passed', failed: 'failed', running: 'running' }[s.state] || s.state;
+  return '<details class="how"><summary>The plan it belongs to, ' + many(p.steps.length, 'step', 'steps') + '</summary><p>' + E(p.goal) + '</p>' + p.steps.map(s => '<p><b>' + E(s.id) + '</b>, ' + E(word(s)) + '. ' + E(s.do) + (s.bar ? ' <span class="sub">Passes when: ' + E(s.bar) + '</span>' : '') + '</p>').join('') +
+    (p.leads.length ? '<p><b>What others say, not measured by us:</b></p>' + p.leads.map(l => '<p>' + (href(l.href) ? '<a href="' + E(l.href) + '">' + E(brief(l.text, 90)) + '</a>' : E(brief(l.text, 90))) + ' <span class="sub">' + E([l.read && 'read: ' + l.read, l.cost && 'cost: ' + l.cost, l.fits && 'fit: ' + l.fits].filter(Boolean).join('. ')) + '</span></p>').join('') : '') + '</details>';
+}
+const tip = s => ' data-tip="' + E(s) + '"';
+const place = k => { if (thing) return kindName(k); const w = kindName(k).split(/[ ,(]+/), i = w.findIndex(x => /\d/.test(x)); return i < 0 ? w[0] : w.slice(i && /^\d/.test(w[i]) ? i - 1 : i).join(' '); };   // the part of a name that tells cards apart
+const places = r => { const c = (r.cards || []).map(k => place(k).replace(/^[A-Z]+ (?=\d)/, '')); return !c.length ? '' : c.length > 2 ? c[0] + ' +' + (c.length - 1) : c.join(', '); };
+// a name in one short line: up to the first break that leaves enough of it
+function brief(s, n) { s = String(s || ''); const m = s.slice(12).search(/[:;(]|, (?!\d)| - /); if (m >= 0 && m + 12 <= n) s = s.slice(0, m + 12); return cap(cut(s.replace(/[\s,]+$/, ''), n)); }
+// the first breath of a text: without the label it begins with, up to the last break that leaves it short enough
+const brief1 = (s, n) => { s = String(s || '').replace(/^(MEASURED|DERIVED|READ|TRACED|INFERRED|PREDICTED)\b[^:]{0,70}:\s*/, ''); if (s.length <= n) return cap(s); const w = s.slice(0, n), i = Math.max(w.lastIndexOf('; '), w.lastIndexOf('. '), w.lastIndexOf(', '), w.lastIndexOf(' (')); return cap(i > n * .4 ? w.slice(0, i) : cut(s, n)); };
+const costWord = s => { const m = /^([\w-]+):/.exec(s || ''); return m ? m[1] : ''; };
+const about = r => [r.taken ? 'Held by ' + r.who + ', done by ' + day(r.by) + '.' : '', r.because, r.forecast ? 'Forecast of ' + day(r.forecast.when) + ': ' + said(r.forecast) + (r.forecast.what !== title(r) ? ' (' + low(r.forecast.what) + ')' : '') + '.' : '', r.trust, r.cost ? 'To try it, as a rule: ' + r.cost.replace(/^[\w-]+: /, '') + '.' : ''].filter(Boolean);
+
+// kept of tried: one square a try, the filled ones were kept
+function odds(k, words) {
+  if (!k || !k.n) return '<span class="sub"' + tip('No try of this kind is settled yet.') + '>new</span>';
+  const n = Math.min(k.n, 30), kept = Math.round(k.kept * n / k.n), rows = Math.ceil(n / 10);
+  let s = '';
+  for (let i = 0; i < n; i++) s += '<rect x="' + (i % 10) * 5.4 + '" y="' + Math.floor(i / 10) * 5.4 + '" width="4" height="4" fill="var(--' + (i < kept ? 'ink2' : 'faint') + ')"/>';
+  return '<svg role="img" aria-label="' + k.kept + ' of ' + k.n + ' kept" style="width:54px" height="' + rows * 5.4 + '"' + tip(words || k.kept + ' of ' + k.n + ' settled tries of this kind were kept.') + '>' + s + '</svg>';
+}
+const AX = 8, at = x => 100 * Math.log(Math.min(Math.max(x, .8), AX) / .8) / Math.log(AX / .8);   // one axis for every row, 0.8 to 8 times
+const times = f => f && (f.unit === 'x' || f.unit === '% change') ? [f.value, f.low, f.high].map(v => f.unit === 'x' ? v : 1 + v / 100).map(v => f.better === 'less' ? 1 / v : v) : null;
+function gainMark(r) {
+  const f = times(r.forecast), k = r.like, x = f ? f[0] : k && k.gains > 2 ? k.middle : null;
+  let s = '<line x1="' + at(1) + '%" x2="' + at(1) + '%" y1="0" y2="16" stroke="var(--line)"/>';
+  if (!x) return '<svg role="img" aria-label="no usual gain" height="16"' + tip('Fewer than three kept tries of this kind carry a number.') + '>' + s + '</svg>';
+  const span = f ? [Math.min(f[1], f[2]), Math.max(f[1], f[2])] : r.off ? [x / (1 + r.off / 100), x * (1 + r.off / 100)] : null;
+  if (span) s += '<line x1="' + at(span[0]) + '%" x2="' + at(span[1]) + '%" y1="8" y2="8" stroke="var(--mark)" stroke-width="2"/>';
+  s += '<circle cx="' + at(x) + '%" cy="8" r="4" fill="' + (f ? 'var(--bg)" stroke="var(--ink2)" stroke-width="1.5' : 'var(--ink2)') + '"/>';
+  const words = (f ? 'Forecast: ' + said(r.forecast) + '.' : 'Kept tries of this kind gained ' + num(x) + ' times at the middle (' + many(k.gains, 'number', 'numbers') + ').') + '\n' + (r.trust || '');
+  return '<svg role="img" aria-label="' + E(num(x) + ' times') + '" height="16"' + tip(words) + '>' + s + '</svg>';
+}
+const ended = { kept: 'kept', closed: 'no', open: 'open', noted: 'measured' };
+function result(r, all) {   // how it ended, in its own word, and how many times as good when the record holds a number for that. all: a list of one ending
+  const x = r.came || (r.gain && r.gain.x), gone = r.gain && r.gain.gone, n = gone ? 'gone' : x ? (+x >= 10 ? num(+(+x).toPrecision(3)) : (+x).toFixed(2)) + '×' : '';
+  const say = gone ? 'The fault is gone.' : x ? (x > 1.005 ? 'Better: ' : x < .995 ? 'Worse: ' : 'The same: ') + num(x) + ' times.' : '';
+  return '<span class="n end"' + (say ? tip(say) : '') + '>' + [all ? '' : '<span class="sub">' + ended[r.state] + '</span>', E(n)].filter(Boolean).join(' ') + '</span>';
+}
+function item(r, open, again, all) {
+  const f = r.from && D.names[r.from], own = r.kind && r.do || (f ? f[6] : r.plain), name = small ? brief(own || (f ? f[0] : r.what), r.kind ? 68 : 56) : own || brief(f ? f[0] : r.what, 110);   // a plain line is shown whole where there is room; a try to make is named by what to do, its result so far lies in the body
+  if (r.kind) {
+    const word = r.running ? 'runs' : r.kind === 'step' ? 'step' : '';
+    return '<li><details' + (open ? ' open' : '') + '><summary class="t"><span class="name">' + E(name) + '</span><span class="where">' + E(places(r)) + '</span>' + odds(r.like) + gainMark(r) + '<span class="n sub" style="white-space:nowrap">' + E(word === 'runs' ? 'running' : r.taken ? 'by ' + day(r.by) : costWord(r.cost)) + '</span></summary>' +
+      '<div class="body"><p>' + [state0(r), E((r.cards || []).map(kindName).join(', ')), E(D.goals[r.goal] || ''), r.when ? E(day(r.when)) : ''].filter(Boolean).join(' · ') + '</p>' + (f ? '<p>It gained ' + E(num(f[5])) + ' times on ' + E(f[3].map(kindName).join(', ')) + '.</p>' : '') + about(r).map(x => '<p>' + E(x) + '</p>').join('') + body(r) + '</div></details></li>';
+  }
+  return '<li><details' + (open ? ' open' : '') + '><summary class="r"><span class="day">' + (again || !r.when ? '' : E(day(r.when))) + '</span><span class="where">' + E(places(r)) + '</span><span class="name">' + E(name) + '</span>' + result(r, all) + '</summary><div class="body"><p>' +
+    [state0(r), E((r.cards || []).map(kindName).join(', ') || r.box || ''), E(D.goals[r.goal] || '')].filter(Boolean).join(' · ') + (again ? ' · ' + E(day(r.when)) : '') + '</p>' + body(r) + '</div></details></li>';
+}
+const state0 = r => '<b>' + E(r.kind === 'idea' ? 'Idea' : r.running ? 'Running, as last written' : r.quiet ? 'Said to be running, no word for ' + r.quiet + ' days' : r.kind === 'step' ? 'Ready' : { open: 'Open', kept: 'Kept', closed: 'Closed', noted: 'Measured' }[r.state]) + '</b>';
+const fits = r => (!$('card').value || (r.cards || []).includes($('card').value)) && (!$('goal').value || r.goal === $('goal').value);
+const fitsId = id => { const n = D.names[id]; return fits({ cards: n[3], goal: n[4] }); };
+
+const none = (what, else_) => $('card').value || $('goal').value ? what + ' fits this choice.' : else_;
+async function rowsOf(ids) {
+  const need = new Set();
+  const part = id => { const w = D.names[id][1]; return D.names[id][2] === 'closed' && id in PLANS ? 'plans' : /^\d{4}-\d\d/.test(w) ? w.slice(0, 7) : 'undated'; };
+  for (const id of ids) if (!D.rows[id]) need.add(part(id));
+  await Promise.all([...need].map(async m => {
+    if (!loaded[m]) loaded[m] = fetch('page/hillclimb-' + m + '.json').then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
+    try { const got = await loaded[m]; for (const i in got) if (!D.rows[i]) D.rows[i] = got[i]; } catch (e) { delete loaded[m]; }
+  }));
+  return ids.map(i => D.rows[i]).filter(Boolean);
+}
+const PLANS = Object.fromEntries(D.closed.filter(i => !/\/l-/.test(i)).map(i => [i, 1]));
+const list = (rows, none, all) => '<ul class="rows">' + (rows.length ? rows.map((r, i) => item(r, false, i && rows[i - 1].when === r.when, all)).join('') : '<li class="none">' + E(none) + '</li>') + '</ul>';
+const more = (key, total, step, words) => total > (shown[key] || 0) ? '<button data-more="' + key + '" data-step="' + step + '">' + E(shown[key] || !words ? (total - shown[key]) + ' more' : words) + '</button>' : '';
+
+// one time axis for every card: from the first dot of any to the day the page was written
+const T1 = Date.parse(D.built.slice(0, 10)), T0 = Math.min(T1 - 864e5, ...D.best.flatMap(b => b.climb ? b.climb.dots.map(r => Date.parse(r.when)) : []));
+const X = d => Math.max(0, Math.min(1, (Date.parse(String(d).slice(0, 10)) - T0) / (T1 - T0))) * 87 + 11;   // left of it: the ends of each row's scale
+const jobWord = j => D.jobs[j] || low(cut(j, 26));
+const about1 = r => speed(r) + (r.was ? ', before the change' : '') + '\n' + [day(r.when), r.recipe || r.what, r.limit ? 'but: ' + r.limit : ''].filter(Boolean).join('. ');
+const upTo = r => cap(jobWord(r.job)) + ': ' + speed(r) + ', ' + day(r.when) + '. ' + [r.limit && cap(r.limit) + '.', r.note].filter(Boolean).join(' ');
+const ceils = r => 'Ceiling: ' + num(r.value) + ' ' + r.unit + (r.agents ? ', ' + agents(r) : '') + ', ' + day(r.when) + '. ' + cap(r.what) + '.';
+// what runs now, when it is read as another kind of work with the unit of the best: it stands beside the climb, never in it
+const liveAt = b => { const s = b.now.find(s => s.at), t = b.heads[0]; return s && t && s.at.unit === t.unit && s.at.agents && !(b.climb && b.climb.now) && s.at.job !== t.job ? s.at : null; };
+function climb(b) {
+  const c = b.climb, live = liveAt(b), over = [b.writes, b.ceiling, live].filter(Boolean), H = over.length ? 66 : 40, foot = H - 9;
+  if (!c || !c.dots.length) return '<span class="sub">no number yet</span>';
+  const v = c.dots.map(r => r.value), lo = over.length ? 0 : Math.min(...v), hi = Math.max(...v, ...over.map(r => r.value)), Y = x => (hi === lo ? 18 : foot - (foot - (over.length ? 14 : 5)) * (x - lo) / (hi - lo)).toFixed(1);
+  const by = Object.fromEntries(c.dots.map(r => [r.id, r])), steps = c.steps.map(i => by[i]);
+  let s = '<line x1="11%" x2="98%" y1="' + (H - 2) + '" y2="' + (H - 2) + '" stroke="var(--line)"/>';
+  const days = {};
+  for (const i of c.ticks) if (Date.parse(D.names[i][1]) >= T0) days[D.names[i][1]] = (days[D.names[i][1]] || 0) + 1;
+  if (c.ticks.length) s += '<g' + tip(many(c.ticks.length, 'speed change was', 'speed changes were') + ' kept on this kind of card without a number that belongs here. Open the card for the newest.') + '>' + Object.keys(days).map(d => '<line x1="' + X(d) + '%" x2="' + X(d) + '%" y1="' + (H - 3 - Math.min(8, 1 + 1.5 * days[d])) + '" y2="' + (H - 2) + '" stroke="var(--mark)" stroke-width="1.5"/>').join('') + '<rect x="0" y="' + (H - 8) + '" width="100%" height="9" fill="transparent"/></g>';
+  steps.forEach((r, i) => { const n = steps[i + 1], x2 = n ? X(n.when) : 98;
+    s += '<line x1="' + X(r.when) + '%" x2="' + x2 + '%" y1="' + Y(r.value) + '" y2="' + Y(r.value) + '" stroke="var(--best)" stroke-width="2" stroke-linecap="round"/>' + (n ? '<line x1="' + x2 + '%" x2="' + x2 + '%" y1="' + Y(r.value) + '" y2="' + Y(n.value) + '" stroke="var(--best)" stroke-width="2"/>' : ''); });
+  const on = new Set(c.steps);
+  // over the climb, on the same scale: what the card does when it only writes, and the limit somebody worked out; the way up to them is what is left
+  const near = b.writes && b.ceiling && b.ceiling.value >= b.writes.value && Y(b.writes.value) - Y(b.ceiling.value) < 13;   // the two lines all but touch: one name above, one below
+  if (b.writes) s += '<line x1="11%" x2="98%" y1="' + Y(b.writes.value) + '" y2="' + Y(b.writes.value) + '" stroke="var(--ink2)" stroke-width="1"/><text x="11%" y="' + (+Y(b.writes.value) + (near ? 12 : -4)) + '">' + E(three(b.writes.value) + ' ' + jobWord(b.writes.job)) + '</text>';
+  if (b.ceiling) s += '<line x1="11%" x2="98%" y1="' + Y(b.ceiling.value) + '" y2="' + Y(b.ceiling.value) + '" stroke="var(--mark)" stroke-width="1" stroke-dasharray="2 3"/><text x="98%" y="' + (+Y(b.ceiling.value) + (near ? -4 : 11)) + '" text-anchor="end">' + E(three(b.ceiling.value) + ' ceiling') + '</text>';
+  for (const r of c.dots.filter(r => !on.has(r.id)).concat(steps)) s += '<circle cx="' + X(r.when) + '%" cy="' + Y(r.value) + '" r="' + (on.has(r.id) ? 4 : 2.5) + '" fill="var(--' + (on.has(r.id) ? 'best' : 'mark') + ')"' + (r.low ? ' opacity=".4"' : '') + ' stroke="var(--bg)" stroke-width="1"/>';
+  if (live) s += '<circle cx="98%" cy="' + Y(live.value) + '" r="4" fill="var(--bg)" stroke="var(--ink2)" stroke-width="1.5"/>';
+  if (c.now && by[c.now]) s += '<circle cx="98%" cy="' + Y(by[c.now].value) + '" r="4" fill="var(--bg)" stroke="var(--ink2)" stroke-width="1.5"/>';
+  for (const r of c.dots) s += '<circle class="hit" cx="' + X(r.when) + '%" cy="' + Y(r.value) + '" r="' + (c.dots.length > 6 ? 7 : 11) + '"' + tip(about1(r)) + '/>';
+  if (c.now && by[c.now]) s += '<circle class="hit" cx="98%" cy="' + Y(by[c.now].value) + '" r="11"' + tip('Runs now: ' + about1(by[c.now])) + '/>';
+  for (const [r, t] of [[b.writes, b.writes && upTo(b.writes)], [b.ceiling, b.ceiling && ceils(b.ceiling)]]) if (r) s += '<rect class="hit" x="11%" width="87%" y="' + (Y(r.value) - 5) + '" height="10"' + tip(t) + '/>';
+  if (live) s += '<circle class="hit" cx="98%" cy="' + Y(live.value) + '" r="9"' + tip('Runs now. ' + upTo(live)) + '/>';
+  // this row's own scale: its best and its lowest dot; never a number that may not lead
+  const best1 = steps[steps.length - 1].value;
+  for (const [x, y] of hi === lo ? [] : [[best1, +Y(best1) + 4], [over.length ? '' : lo, +Y(lo) + 4]].filter((p, i, q) => !i || q[0][1] < p[1] - 9)) s += '<text x="8.6%" y="' + y + '" text-anchor="end">' + (x === '' ? '' : E(three(x))) + '</text>';
+  const words = many(c.dots.length, 'measured speed', 'measured speeds') + ', ' + num(Math.min(...v)) + ' to ' + num(Math.max(...v)) + ' ' + c.dots[0].unit + (b.writes ? '; ' + upTo(b.writes) : '') + (b.ceiling ? '; ' + ceils(b.ceiling) : '') + '; best ' + num(steps[steps.length - 1].value) + ' since ' + day(steps[steps.length - 1].when);
+  return '<svg role="img" aria-label="' + E(words) + '" height="' + H + '">' + s + '</svg>';
+}
+// the same climb small enough for one line: the best so far, every other run faint, a ring for what runs now. The whole picture stands in the opened row
+function spark(b) {
+  const c = b.climb, H = 22; if (!c || !c.dots.length) return '';
+  const by = Object.fromEntries(c.dots.map(r => [r.id, r])), steps = c.steps.map(i => by[i]), on = new Set(c.steps), v = c.dots.map(r => r.value), lo = Math.min(...v), hi = Math.max(...v);
+  const X1 = d => 3 + X(d) - 11 + (X(d) - 11) * 7 / 87, Y = x => (hi === lo ? H / 2 : H - 4 - (H - 8) * (x - lo) / (hi - lo)).toFixed(1);
+  let s = c.dots.filter(r => !on.has(r.id)).map(r => '<circle cx="' + X1(r.when) + '%" cy="' + Y(r.value) + '" r="1.5" fill="var(--mark)"' + (r.low ? ' opacity=".5"' : '') + '/>').join('');
+  steps.forEach((r, i) => { const n = steps[i + 1], x2 = n ? X1(n.when) : 97;
+    s += '<line x1="' + X1(r.when) + '%" x2="' + x2 + '%" y1="' + Y(r.value) + '" y2="' + Y(r.value) + '" stroke="var(--best)" stroke-width="1.5"/>' + (n ? '<line x1="' + x2 + '%" x2="' + x2 + '%" y1="' + Y(r.value) + '" y2="' + Y(n.value) + '" stroke="var(--best)" stroke-width="1.5"/>' : ''); });
+  const last = steps[steps.length - 1], now = c.now && by[c.now];
+  s += '<circle cx="' + X1(last.when) + '%" cy="' + Y(last.value) + '" r="3" fill="var(--best)"/>' + (now ? '<circle cx="97%" cy="' + Y(now.value) + '" r="3" fill="var(--bg)" stroke="var(--ink2)" stroke-width="1.5"/>' : '');
+  return '<svg role="img" height="' + H + '" aria-label="' + E(many(c.dots.length, 'measured speed', 'measured speeds') + ', ' + num(lo) + ' to ' + num(hi) + ' ' + c.dots[0].unit + '; best ' + num(last.value) + ' since ' + day(last.when)) + '"' + tip(many(c.dots.length, 'measured speed', 'measured speeds') + ' since ' + day(new Date(T0).toISOString().slice(0, 10)) + ', ' + num(lo) + ' to ' + num(hi) + '. Best ' + about1(last)) + '>' + s + '</svg>';
+}
+const note = list => list.length ? '<span class="note" tabindex="0" role="note" aria-label="' + E(list.join(' ')) + '"' + tip(list.join('\n')) + '>°</span>' : '<span class="note"></span>';
+const unit = u => u === 'tok/s' ? '' : ' ' + u;
+// quality against speed on one card: a dot for each file that took the exam, hollow where its speed is worked out; on the ground line those without it
+function quality(q) {
+  if (!q) return '';
+  const H = 190 + ((q.new || []).length ? 14 : 0), top = 16, base = 138, fresh = q.new || [], stop = {worse: 'measured worse', busy: 'card in use', heat: 'too hot'}, all = q.dots.concat(q.bare), v = all.concat(fresh).map(d => d.value), lo = Math.min(...v) / 1.15, hi = Math.max(...v) * 1.15;
+  const X = x => (6 + 92 * Math.log(x / lo) / Math.log(hi / lo)).toFixed(2), got = q.dots.flatMap(d => d.right.concat(d.more ? d.more.right : [])), y0 = Math.min(...got), y1 = Math.max(...got), Y = r => y1 === y0 ? 60 : base - 14 - (base - 14 - top - 12) * (r - y0) / (y1 - y0);
+  const mid = d => (d.right[0] + d.right[1]) / 2, name = d => d.model.split(' (')[0], about = d => name(d) + ', ' + d.name + '\n' + (d.how === 'measured' ? num(d.value) + ' tok/s, measured' + (d.when ? ' ' + day(d.when) : '') : 'about ' + num(d.value) + ' tok/s, not tried here' + (d.low ? ', likely ' + num(d.low) + ' to ' + num(d.high) : '')) + '\n' + (d.right ? (d.right[0] === d.right[1] ? d.right[0] : d.right[0] + ' to ' + d.right[1]) + ' of ' + q.of + ' solved' + (d.own ? ', ' + (d.own[0] === d.own[1] ? d.own[0] : d.own[0] + ' to ' + d.own[1]) + ' by the problems\' own rules' : '') + (d.more ? '\n' + d.more.right[1] + ' ' + d.more.how + (d.more.own ? ', ' + d.more.own[1] + ' by the problems\' own rules' : '') : '') : 'did not take this exam') + (d.worse ? '\nmeasured worse: ' + d.worse : '');
+  let s = '<line x1="6%" x2="98%" y1="' + base + '" y2="' + base + '" stroke="var(--line)"/>';
+  for (const x of [5, 10, 25, 50, 100, 200, 400, 800]) if (x > lo && x < hi) s += '<text x="' + X(x) + '%" y="' + (base + 20) + '" text-anchor="middle">' + x + '</text>';
+  for (const r of new Set([y0, y1])) s += '<text x="4%" y="' + (Y(r) + 4) + '" text-anchor="end">' + r + '</text>';
+  for (const d of q.bare) s += '<line x1="' + X(d.value) + '%" x2="' + X(d.value) + '%" y1="' + (base - 6) + '" y2="' + base + '" stroke="var(--mark)" stroke-width="1.5"/>';
+  for (const d of q.dots) { const c = d.leads && d.how === 'measured' ? 'best' : 'mark';
+    if (d.right[0] !== d.right[1]) s += '<line x1="' + X(d.value) + '%" x2="' + X(d.value) + '%" y1="' + Y(d.right[0]) + '" y2="' + Y(d.right[1]) + '" stroke="var(--' + c + ')" stroke-width="1"/>';
+    s += '<circle cx="' + X(d.value) + '%" cy="' + Y(mid(d)) + '" r="' + (d.leads ? 4 : 3) + '" fill="var(--' + (d.how === 'measured' ? c : 'bg') + ')" stroke="var(--' + c + ')" stroke-width="1.5"/>'; }
+  const lead = q.dots.filter(d => d.leads), spots = [];   // where words stand: [left, right, top, bottom], across in % of the width of a phone
+  const box = (t, x, end, y) => end ? [x - 1.65 * t.length, x, y - 10, y + 3] : [x, x + 1.65 * t.length, y - 10, y + 3], hits = (b, l, r, t, u) => b[0] < r && l < b[1] && b[2] < u && t < b[3];
+  const cost = b => (b[3] > base ? 20 : b[3] > base - 7 ? 2 : 0) + (b[0] < 5 || b[1] > 100 ? 20 : 0) + spots.filter(p => hits(b, ...p)).length * 20 + q.dots.filter(d => hits(b, +X(d.value) - 1.2, +X(d.value) + 1.2, Y(mid(d)) - 5, Y(mid(d)) + 5)).length * 9 + q.dots.filter(d => hits(b, +X(d.value) - .2, +X(d.value) + .2, Y(d.more ? d.more.right[1] : d.right[1]), Y(d.right[0]))).length;
+  for (const d of q.dots) if (d.more) { const x = +X(d.value), y = Y(d.more.right[1]), end = x > 45, how = d.more.how + ', else ' + d.right[1]; spots.push([...box(how, x, end, y - 4).slice(0, 3), y + 13]);
+    s += '<line x1="' + x + '%" x2="' + x + '%" y1="' + (Y(mid(d)) - 5) + '" y2="' + (y + 4) + '" stroke="var(--ink2)" stroke-width="1.5" stroke-dasharray="3 2"/><circle cx="' + x + '%" cy="' + y + '" r="4" fill="var(--ink)"/><text x="' + x + '%" y="' + (y - 4) + '" text-anchor="' + (end ? 'end' : 'start') + '" style="fill:var(--ink)"><tspan dx="' + (end ? -9 : 9) + '">' + E(name(d) + ': ' + d.more.right[1]) + '</tspan><tspan x="' + x + '%" dx="' + (end ? -9 : 9) + '" dy="13">' + E(how) + '</tspan></text>'; }
+  const put = todo => !todo.length ? [0, ''] : todo.slice(0, 5).map(d => { const x = +X(d.value), said = lead.some(o => o !== d && o.model === d.model) ? name(d).replace(/-\d+B(-.*)?$/, '') + ' ' + d.name : name(d), first = Y(d.right[1]);   // the order that leaves the fewest words on something
+    const [much, y, end, b] = [x > 60, x <= 60].flatMap((end, i) => [-8, 16, -21, 29, -34, 42, 55].map(j => { const b = box(said, x, end, first + j); return [cost(b) + Math.abs(j) * .06 + i * .5, first + j, end, b]; })).sort((p, r) => p[0] - r[0])[0]; spots.push(b);
+    const [rest, words] = put(todo.filter(o => o !== d)); spots.pop();
+    return [much + rest, words + '<text x="' + x + '%" y="' + y + '" text-anchor="' + (end ? 'end' : 'start') + '"' + (d.how === 'measured' ? ' style="fill:var(--ink)"' : '') + '>' + E(said) + '</text>']; }).sort((p, r) => p[0] - r[0])[0];
+  s += put(lead)[1];
+  const g = q.bare.find(d => d.leads); if (g) { const x = +X(g.value), said = name(g) + ' ' + g.name + ', no exam', long = 1.65 * said.length, end = x + long > 100 && x > long; s += '<text x="' + (end ? x : Math.max(0, Math.min(x, 100 - long))) + '%" y="' + (base + 34) + '" text-anchor="' + (end ? 'end' : 'start') + '">' + E(said) + '</text>'; }
+  fresh.forEach((d, i) => { const x = +X(d.value), no = d.stops.filter(t => t.word !== 'busy').map(t => stop[t.word]); s += '<circle cx="' + x + '%" cy="' + base + '" r="4.5" fill="var(--bg)" stroke="var(--ink)" stroke-width="1.5" stroke-dasharray="2.5 2"/>' + (i ? '' : '<text x="' + x + '%" y="' + (base + 48) + '" text-anchor="' + (x > 40 ? 'end' : 'start') + '" style="fill:var(--ink)">' + E([d.name + ': no small file yet'].concat(no).join(', ')) + '</text>'); });
+  for (const d of all) s += '<circle class="hit" cx="' + X(d.value) + '%" cy="' + (d.right ? Y(mid(d)) : base - 3) + '" r="' + (d.right ? 10 : 5) + '"' + tip(about(d)) + '/>';
+  for (const d of fresh) s += '<circle class="hit" cx="' + X(d.value) + '%" cy="' + base + '" r="9"' + tip(d.name + ', nobody made a small file of it yet\nas our ' + d.as + ', ' + d.pack + ': ' + num(d.value) + ' tok/s, measured with that one' + d.stops.map(t => '\n' + stop[t.word] + ': ' + t.why).join('')) + '/>';
+  const words = q.dots.map(d => about(d).replace(/\n/g, ', '));
+  return '<p><b>Quality against speed.</b> ' + E('Up: more solved of ' + q.exam + '. Right: more tokens a second, one chat, ' + jobWord(D.fits.write) + '.' + (q.dots.some(d => d.how !== 'measured') ? ' Hollow: worked out, not tried here.' : '') + (q.bare.length ? ' Strokes below: files without this exam.' : '') + (fresh.length ? ' Dashed: no small file yet.' : '')) + '</p><svg role="img" height="' + H + '" aria-label="' + E(words.join('; ')) + '">' + s + '</svg>';
+}
+// speed against watts on one card: the minutes a limit held stand at the dot; hollow where heat ended it, grey where nobody wrote how long
+const lasted = r => [r.held_minutes != null ? 'held ' + num(Math.round(r.held_minutes * 10) / 10) + ' min' : 'how long is not known', { time: 'as long as it was asked to', heat: 'stopped by heat', error: 'stopped by an error', stopped: 'stopped by hand' }[r.ended], r.paused ? 'paused ' + Math.round(100 * r.paused) + ' % of it to cool' : '', r.degrees ? num(r.degrees) + ' °C at the hottest' : ''].filter(Boolean).join(', ');
+function watts(rows) {
+  if (!rows) return '';
+  const H = 170, base = 132, w = rows.map(r => r.watts), lo = Math.min(...w), hi = Math.max(...w), top = Math.max(...rows.map(r => r.value));
+  const X = v => (9 + 85 * (v - lo) / (hi - lo)).toFixed(2), Y = v => (base - (base - 18) * v / top).toFixed(1), groups = {};
+  let s = '<line x1="6%" x2="98%" y1="' + base + '" y2="' + base + '" stroke="var(--line)"/><text x="5%" y="' + (+Y(top) + 4) + '" text-anchor="end">' + E(three(top)) + '</text>', last = -99;
+  for (const v of [...new Set(w)]) { const x = +X(v); if (x - last < 8) continue; last = x; s += '<text x="' + x + '%" y="' + (base + 18) + '" text-anchor="middle">' + E(num(v)) + '</text>'; }
+  s += '<text x="98%" y="' + (base + 34) + '" text-anchor="end">watts</text>';
+  for (const r of rows) { const k = [r.job, r.model, r.agents, (r.recipe || '').replace(/\d+ W\b/g, '')].join('|'); (groups[k] = groups[k] || []).push(r); }
+  const lined = new Set(Object.values(groups).filter(g => g[0].watts < g[g.length - 1].watts).flat());   // their words stand above the line
+  for (const g of Object.values(groups)) for (let i = 1; i < g.length; i++) if (g[i].watts > g[i - 1].watts) s += '<line x1="' + X(g[i - 1].watts) + '%" y1="' + Y(g[i - 1].value) + '" x2="' + X(g[i].watts) + '%" y2="' + Y(g[i].value) + '" stroke="var(--mark)" stroke-width="1"/>';
+  const said = [];
+  for (const r of [...rows].sort((p, q) => (p.held_minutes != null) - (q.held_minutes != null))) { const known = r.held_minutes != null, open = known && !r.holds, word = known && (r.held_minutes < 2 ? Math.round(r.held_minutes * 60) + ' s' : num(Math.round(r.held_minutes)) + ' min'), x = +X(r.watts), y = +Y(r.value);
+    s += '<circle cx="' + x + '%" cy="' + y + '" r="' + (known ? 4 : 2.5) + '" fill="var(--' + (open ? 'bg' : known ? 'best' : 'mark') + ')" stroke="var(--' + (open ? 'ink2' : known ? 'best' : 'mark') + ')" stroke-width="1.5"/>';
+    const solid = r.holds && lined.has(r);
+    let ly = y + (solid ? -9 : lined.has(r) ? -5 : 4);
+    for (let i = 0; i < 3 && said.some(p => Math.abs(p[0] - x) < 12 && Math.abs(p[1] - ly) < 13); i++) ly -= 13;   // a word never stands on another
+    if (known && !said.some(p => p[2] === word && Math.abs(p[0] - x) < 2)) { said.push([x, ly, word]); s += '<text x="' + x + '%" dx="' + (solid ? 0 : x > 85 ? -8 : 8) + '" y="' + ly + '" text-anchor="' + (solid ? 'middle' : x > 85 ? 'end' : 'start') + '">' + E(word) + '</text>'; } }
+  const about = r => num(r.watts) + ' W' + (r.drawn ? ', ' + num(r.drawn) + ' drawn' : '') + ': ' + speed(r) + '\n' + cap(lasted(r)) + '\n' + [r.model, low(r.job), r.recipe, day(r.when)].filter(Boolean).join(', ');
+  for (const r of rows) s += '<circle class="hit" cx="' + X(r.watts) + '%" cy="' + Y(r.value) + '" r="8"' + tip(about(r)) + '/>';
+  return '<p><b>Speed against watts.</b> Blue: the card held it that long. Hollow: heat stopped it, it paused to cool, or a short load. Grey: how long is not written.</p><svg role="img" height="' + H + '" aria-label="' + E(rows.map(r => about(r).replace(/\n/g, ', ')).join('; ')) + '">' + s + '</svg>';
+}
+// what was tried where: a kind of change against a card; a ring where nobody tried what paid on another card
+let cellAt = '';
+function tried() {
+  if (!D.tried) return '';
+  if (!shown.tried) return '<section id="tried" class="shut"><button data-more="tried" data-step="1">Tried where?</button></section>';
+  const T = D.tried[$('goal').value] || D.tried[''], cols = [...new Set(D.best.map(b => b.card.kind))].filter(k => !$('card').value || k === $('card').value), g = 'style="grid-template-columns:minmax(0,1fr) repeat(' + cols.length + ',var(--cell))"';
+  const sum = r => Object.values(r).reduce((s, c) => s + c[2], 0), rows = Object.keys(T.table).sort((a, b) => sum(T.table[b]) - sum(T.table[a]));
+  return '<section id="tried"><div class="head e"><h2>Tried where</h2></div><p class="sub">Kept of settled tries. A dot: tried, not settled. A ring: never tried on that card, and it paid on another.</p><div class="head w" ' + g + '><span></span>' + cols.map(k => '<span class="n">' + E(place(k).replace(/^[A-Z]+ (?=\d)/, '')) + '</span>').join('') + '</div><ul class="rows">' + rows.map(m => '<li><div class="w" ' + g + '><span>' + E(cap(D.means[m] || m).replace(/ \(.*/, '')) + '</span>' + cols.map(k => { const c = T.table[m][k], h = !c && T.holes.find(h => h.means === m && h.card === k), id = m + '|' + k;
+    return c || h ? '<button class="n" data-cell="' + E(id) + '" aria-expanded="' + (cellAt === id) + '" aria-label="' + E(cap(D.means[m] || m) + ', ' + place(k) + ': ' + (h ? 'never tried here, kept ' + h.kept + ' of ' + h.settled + ' elsewhere' : c[1] ? c[0] + ' kept of ' + c[1] + ' settled' : many(c[2], 'try', 'tries') + ', none settled')) + '">' + (h ? '○' : c[1] ? '<b>' + c[0] + '</b>/' + c[1] : '·') + '</button>' : '<span></span>'; }).join('') + '</div>' + (cellAt.split('|')[0] === m ? '<div id="cell"></div>' : '') + '</li>').join('') + '</ul></section>';
+}
+// a point on a scale all rows of one list share: x is a factor, so equal steps are equal factors
+const scale = (lo, hi) => x => (100 * (.03 + .94 * Math.log(Math.min(Math.max(x, lo), hi) / lo) / Math.log(hi / lo))).toFixed(1);
+const ticks = (at, xs, words) => '<svg height="14" aria-label="' + E(words) + '">' + xs.map(x => '<text x="' + at(x) + '%" y="12" text-anchor="middle">' + x + (words === 'times' ? '×' : '') + '</text>').join('') + '</svg>';
+const point = (at, x, o) => '<svg role="img" height="16" aria-label="' + E(num(x)) + '"><line x1="0" x2="100%" y1="8" y2="8" stroke="var(--line)"/>' + (o.zero ? '<line x1="' + at(o.zero) + '%" x2="' + at(o.zero) + '%" y1="0" y2="16" stroke="var(--mark)"/>' : '') + (o.low ? '<line x1="' + at(o.low) + '%" x2="' + at(o.high) + '%" y1="8" y2="8" stroke="var(--mark)" stroke-width="2"/>' : '') + '<circle cx="' + at(x) + '%" cy="8" r="4" fill="var(--' + (o.hollow ? 'bg' : o.good ? 'best' : 'ink2') + ')" stroke="var(--' + (o.good ? 'best' : 'ink2') + ')" stroke-width="1.5"/></svg>';
+// the models of others: how fast one would run here, and what stops it
+const wantedAt = scale(5, 500);
+function wanted(rows) {
+  return '<div class="head pt"><h2>Models of others</h2>' + ticks(wantedAt, [10, 100], 'tokens a second') + '<span class="n"' + tip('Tokens a second for one chat, worked out for the card named, not tried here. The line is the range that held most such answers.') + '>tok/s</span><span></span></div><ul class="rows">' + rows.map(r => { const s = r.stops && r.stops[0], word = s ? s.word : r.first || 'fits';
+    return '<li><details><summary class="pt"><span><span class="name">' + E(cut(r.what, small ? 40 : 80)) + '</span><span class="kind">' + E(places(r)) + '</span></span>' + point(wantedAt, r.value, { hollow: 1, good: !s, low: r.low, high: r.high }) + '<span class="n">~' + E(three(r.value)) + '</span><span class="n sub">' + E(word) + '</span></summary><div class="body">' +
+      (r.stops || []).map(s => '<p><b>' + E(cap(s.word)) + '.</b> ' + E(s.why) + '</p>').join('') + (r.why ? '<p><b>' + E(cap(r.first)) + '.</b> ' + E(r.why) + '</p>' : '') + '<p>' + E('About ' + num(r.value) + ' ' + r.unit + (r.low ? ', likely ' + num(r.low) + ' to ' + num(r.high) : '') + (r.pack ? ', as ' + r.pack : '') + ((r.cards || []).length ? ' on the ' + r.cards.map(kindName).join(' and ') : '') + '. Worked out ' + day(r.when) + ', not tried here.') + '</p>' + (r.note ? '<p>' + E(cap(r.note)) + '</p>' : '') + (href(r.url) ? '<p><a href="' + E(r.url) + '">Its page</a></p>' : '') + '</div></details></li>'; }).join('') + '</ul>';
+}
+// the first minute: what to begin with on this card, before anything was measured on it
+const firstAt = scale(5, 500);
+function startRows(rows) {
+  const lead = Math.max(0, rows.findIndex(r => r.lead));
+  return '<ul class="rows">' + rows.map((r, i) => '<li><div class="pt"><span><span class="name">' + (i !== lead ? '' : '<b>') + '<a href="' + E(r.url) + '">' + E(r.name) + '</a>' + (i !== lead ? '' : '</b>') + '</span><span class="kind">' + (i !== lead || rows.length < 2 ? '' : '<b>Start here.</b> ') + E(r.file + ', ' + r.size) + '</span></span>' + point(firstAt, r.value, { hollow: !r.run, good: r.run || i === lead, low: r.low, high: r.high }) + '<span class="n top">' + (r.run ? '' : '~') + E(three(r.value)) + '</span><span class="n sub">' + (r.drafts ? 'with drafts' : r.run ? 'measured' : E(three(r.low) + ' to ' + three(r.high))) + '</span></div><code class="line">' + r.line.split(' ').map(w => w.length < 24 ? '<span>' + E(w) + '</span>' : E(w)).join(' ') + '</code></li>').join('') + '</ul>';
+}
+const startHead = (name, more) => '<div class="head pt"><h2>' + name + '</h2>' + ticks(firstAt, [10, 100], 'tokens a second') + '<span class="n"' + tip('Tokens a second for one chat; ten are as fast as most people read. Hollow: worked out, the line is the range that held 8 of 10 such answers. Full: measured.') + '>tok/s</span><span class="n">likely</span></div>' + (more || '');
+function begin() {
+  const f = D.first; if (!f || !f.rows.length) return '';
+  return '<section id="first">' + startHead('Start with', '<p class="sub">' + E(f.here) + '</p>') + startRows(f.rows) + (f.moved ? '<p class="sub">' + E(f.moved) + '</p>' : '') +
+    '<details class="how"><summary>What a line does, and how sure this is</summary><p>It fetches llama.cpp once and the model, starts it, asks it two questions, says how fast it wrote and gives the line that keeps the number; then it stops it. Stopped half way, the same line goes on where it was. With --stay it stays open for a chat in your browser.</p><p>By hand, with <a href="' + E(f.engine) + '">llama.cpp</a>:</p>' + f.rows.map(r => '<code class="line">' + E(r.hand) + '</code>').join('') + f.words.concat('Licences: ' + f.rows.map(r => r.name + ' ' + r.licence).join(', ') + '.').map(w => '<p>' + E(w) + '</p>').join('') + '</details></section>';
+}
+// the first question of whoever comes here: any card, or none, and the same three lines the program gives; worked out when the page was written
+let ram = 1, taken = 0, idle = 0;   // main memory, what other programs hold of the card, and how many cores rest (0: nobody said)
+const beside = c => c[4][Math.min(taken, c[4].length - 1)];
+const chosen = () => { const k = $('card').value, R = D.run; return k && R && !(D.first && k !== 'none' && D.first.kind === k) ? R.cards.find(c => c[0] === k) || (D.fits && k in D.fits.bare ? R.cards.find(c => c[0] === 'none') : null) : null; };
+const cell = (c, i) => c[4][i][Math.min(ram, c[4][i].length - 1)], rowsAt = (c, i, n) => D.run.rows[cell(c, i)[n] ?? cell(c, i)[0]], here = c => cell(c, Math.min(taken, c[4].length - 1));
+const answerOf = c => rowsAt(c, Math.min(taken, c[4].length - 1), idle).map(([i, value, low, high, off, close, run, cache]) => { const f = D.run.files[i]; return { name: f[0], url: 'https://huggingface.co/' + f[1], file: f[2], id: f[3], licence: f[6], off, close, cache, value, low, high, run, table: f[7], pictures: f[5], thinks: f[9],
+  size: num(f[4] + f[7]) + ' GB' + (f[7] ? ', ' + num(f[7]) + ' stay on the disk' : '') + (off && c[2] ? ', ' + num(off) + ' in main memory' : '') + (f[9] ? ', thinks before it answers' : ''), gb: f[4] + f[7], line: f[8] + (close ? ' --fit-target 256' : '') + (cache ? ' --moe-cache-fit' : '') + (idle > 1 && off && !cache && c[2] ? ' -t ' + D.run.cores[idle - 1] : '') }; });
+const pickOne = (key, label, names, now) => '<select data-' + key + ' aria-label="' + label + '">' + names.map((g, i) => '<option value="' + i + '"' + (i === now ? ' selected' : '') + '>' + g + '</option>').join('') + '</select>';
+// what the first line gives when others hold a part of the card, said before anybody copies it
+const less = c => { const at = i => rowsAt(c, i, idle)[0], all = at(0), part = taken ? null : at(1); return part && all[1] >= 1.2 * part[1] ? '. <b>With ' + D.run.taken[1] + ' GB held ' + (part[0] === all[0] ? 'the first line' : 'another line is the first, and it') + ' writes ~' + three(part[1]) + ' tok/s, not ~' + three(all[1]) + '.</b>' : '.'; };
+function runs() {
+  const c = chosen(), box = $('run'), R = D.run; box.hidden = !c; $('held').hidden = !!c; if (!c) return;   // how our own forecasts held is the page's matter, not this one's
+  const rows = answerOf(c), none = !c[2], sure = R.sure[c[3]] || R.sure[''], wrong = [rows.some(r => !r.run) ? (rows.some(r => r.run) ? '' : 'Worked out, not measured on this ' + (none ? 'computer' : 'card') + '. ') + (R.wrong[c[3]] || R.right[c[3]] || '') : '', c[2] && rows.some(r => !r.run && r.off && !r.cache) && R.beside || ''].filter(Boolean).join(' '), gets = none ? R.none : R.fetch[c[3]] || R.none, first = rows[0], gb = first && num(+(first.gb).toPrecision(2)), os = c[3] === 'apple' ? ['Mac'] : ['Linux', 'Windows'];
+  box.innerHTML = startHead(E(none ? 'No graphics card' : c[1] + (/GB/.test(c[1]) ? '' : ', ' + num(c[2]) + ' GB'))) + (beside(c).length > 1 ? '<p class="sub">' + (none ? 'with ' : 'beside ') + pickOne('ram', 'Main memory', R.memory.map(g => g + ' GB'), ram) + ' of main memory</p>' : '') +
+    (c[4].length > 1 ? '<p class="holds">Your screen and other programs hold ' + pickOne('taken', 'What your screen and other programs hold of the card', R.taken.slice(0, c[4].length).map(g => g ? g + ' GB' : 'nothing'), Math.min(taken, c[4].length - 1)) + ' of the card' + less(c) + (c[3] === 'nvidia' ? ' nvidia-smi shows how much.' : '') + '</p>' : '') +
+    (here(c).length > 1 ? '<p class="holds">Idle cores of the processor: ' + pickOne('idle', 'Idle cores of the processor', ['not known'].concat(R.cores.map((n, i) => i ? String(n) : n + ' or more')), idle) + (idle ? '' : ' ' + E(R.between)) + '</p>' : '') +
+    (rows.length ? startRows(rows) + (wrong ? '<p class="sub">' + E(wrong) + '</p>' : '') : '<p>No model of the list fits here.</p>') + '<details class="how"><summary>How to start it</summary>' +
+    '<p>1. ' + (c[3] === 'nvidia' ? "It needs NVIDIA's own driver: when nvidia-smi in a terminal names your card, it is there. " : '') + 'Once, fetch llama.cpp, which runs the model. ' + os.map((s, i) => E(s + (s === 'Windows' ? ', in PowerShell (written for it, never tried on a Windows computer)' : ', in a terminal') + ':') + '</p><code class="line">' + E(gets[i]) + '</code>').join('<p>') + '<p>It ends with a version. Another terminal needs the PATH part again. If it ends with "not found", GitHub gave no list: it answers 60 such questions an hour for one address. Try later, or by hand: <a href="' + E(R.engine) + '">all its files</a>.</p>' +
+    (first ? '<p>2. Run a line from above. The first time it fetches the model and shows how far it is: ' + (rows.length > 1 ? rows.slice(0, -1).map(r => num(+r.gb.toPrecision(2))).join(', ') + ' and ' + num(+rows[rows.length - 1].gb.toPrecision(2)) + ' GB in the order above, the first one in about ' : gb + ' GB, about ') + many(Math.max(1, Math.round(first.gb * 80 / 60)), 'minute', 'minutes') + ' at 100 Mbit/s. Then it says "loading model", and nothing moves for a few seconds to 3 minutes. The first answer begins after 10 to 30 seconds.' + (c[2] ? (rows.every(r => r.close) ? ' It fills the card' : rows.some(r => r.close) ? ' A line with --fit-target 256 fills the card, the others leave 1 GB of it free' : ' It leaves about 1 GB of the card free') + ': a program of yours that asks for more meanwhile can fail.' : '') + (!idle && rows.some(r => r.off && !r.cache) ? ' On a computer busy with other work add -t N, N being the cores that are idle (the Task Manager shows them, or top), 2 if none is: unasked it takes nearly all of them, and on a busy one two models wrote 2 to 3 times slower so.' : '') + '</p>' : '') + '<p>3. When it prints "listening on" and an address, open that in your browser: there is the chat. It names its speed as "eval time". Most models think first, which can take a minute; with --reasoning off in the line they answer at once, and err more often on hard questions. Ctrl+C stops it; do so when you are done, for it has no password and any web page open in your browser could ask it too. To be rid of all of it, delete the folder llama.cpp and the models, in .cache/huggingface/hub in your home folder.</p></details><details class="how"><summary>What the line says, and how sure this is</summary>' +
+    [rows.some(r => r.pictures) ? '--no-mmproj leaves out the part that sees pictures; it takes room on the card.' : '', rows.some(r => r.close) ? '--fit-target 256 lets the model fill the card. Leave it out while other programs use the card.' : '', rows.some(r => r.cache) ? R.moe : '', R.one, rows.some(r => r.table) ? 'What stays on the disk is a table of words that is only looked up; it is fetched, but takes no room on the card.' : '', rows.some(r => r.off) && c[2] ? 'What lies in main memory did not fit on the card and is read from there for each word, which is slower.' : '', R.hints, ...rows.filter(r => r.thinks).map(r => R.thinks[r.name]), 'tok/s: pieces of words written in a second. 20 are about 15 words, quicker than most people read. "Likely" is the range it should fall in; how often it did stands under the three.', 'A name like Q4_K_M says how small the file was made: Q4 keeps about 4 bits of each number, Q2 about 2. Smaller is quicker and makes more mistakes.', 'For one chat with room for ' + R.tokens + ' tokens, about ' + Math.round(R.tokens * .75 / 1000) + ',000 words.', 'Worked out, not measured on this card: 8 of 10 such answers were off by less than ' + num(sure[0]) + ' times, with a part beside the card by less than ' + num(sure[1]) + (rows.some(r => r.cache) ? ', with --moe-cache-fit by less than ' + num(sure[2]) + ' times (' + R.checked + ' checks, on one card)' : '') + '.' + (c[3] === 'apple' ? '' : ' Main memory is taken to be read at ' + R.reads + ' GB a second, two channels of DDR4.'),
+      (first && first.run ? '"Start here" was measured on this card, and nothing slower stands before it.' : '"Start here" is the model most people fetch of those that are quick enough here.') + ' Nobody has judged its answers for you. Licences: ' + [...new Set(rows.map(r => r.name + ' ' + r.licence))].join(', ') + '.'].filter(Boolean).map(w => '<p>' + E(w) + '</p>').join('') + '</details>';
+}
+document.addEventListener('change', e => { const k = e.target.dataset && ['ram', 'taken', 'idle'].find(x => x in e.target.dataset); if (!k) return; if (k === 'ram') ram = +e.target.value; else if (k === 'idle') idle = +e.target.value; else taken = +e.target.value; draw().then(() => { const n = document.querySelector('[data-' + k + ']'); if (n) n.focus({ preventScroll: true }); }); });
+// what somebody with that card can try, in words that need no record of ours; the squares say how often its kind was kept in this one
+const changesFor = c => { const p = answerOf(c)[0] || { off: 1 }, where = p.cache ? 'cached' : p.off ? 'beside' : 'whole'; return D.run.changes.filter(r => (r.when === 'any' || r.when === where) && (r.free || 0) <= (c[2] || 0) - D.run.taken[Math.min(taken, c[4].length - 1)]).slice(0, 3); };
+function changes(rows) {
+  return '<ul class="rows">' + rows.map(r => '<li><details><summary class="s"><span class="name go">' + E(r.do) + '</span><span class="n sub">' + (r.like.n ? r.like.kept + ' of ' + r.like.n : 'new') + '</span><span class="n sub">' + (r.like.gains > 2 && r.like.middle ? num(+r.like.middle.toFixed(2)) + '×' : '') + '</span></summary><div class="body"><p>' + E(r.say) + '</p>' + (r.like.n > 1 ? '<p class="sub">Changes of this kind helped ' + r.like.kept + ' of the ' + r.like.n + ' times they were tried' + (D.away ? ' on our own computers' : '') + (r.like.gains > 2 && r.like.middle ? ', at the middle ' + num(+r.like.middle.toFixed(2)) + ' times' : '') + '.</p>' : '') + (r.line ? '<p>Add to the line above: <code>' + E(chosen() ? r.line : '--with "' + r.line + '"') + '</code></p>' : '') + '</div></details></li>').join('') + '</ul>';
+}
+// one way against another, all else the same: right of the line it paid
+function pairs() {
+  const rows = (D.pairs || []).filter(fits); if (!rows.length) return '';
+  if (!shown.pairs) return '<section id="pairs" class="shut"><button data-more="pairs" data-step="1">Side by side</button></section>';
+  const x = r => r.better === 'less' ? 1 / r.value : r.value, all = rows.map(x), at = scale(Math.min(.3, ...all), Math.max(3, ...all));
+  return '<section id="pairs"><div class="head pt"><h2>Side by side</h2>' + ticks(at, [.5, 1, 2], 'times') + '<span class="n"' + tip('How many times as good the first way was as the second. Under 1 it was worse.') + '>times</span><span></span></div><ul class="rows">' + rows.sort((p, q) => x(q) - x(p)).map(r => '<li><details><summary class="pt"><span><span class="name">' + E(cap(r.job)) + '</span><span class="kind">' + E(brief(r.model ? r.model + ' against ' + r.against : r.what, small ? 44 : 90)) + '</span></span>' + point(at, x(r), { zero: 1, good: x(r) > 1 }) + '<span class="n">' + E(String(+x(r).toPrecision(2))) + '</span><span class="n sub">' + (x(r) > 1.02 ? 'better' : x(r) < .98 ? 'worse' : 'the same') + '</span></summary><div class="body"><p><b>' + E(cap(r.what)) + '</b></p><p><b>Against:</b> ' + E(r.against) + '</p>' + (r.note ? '<p>' + E(r.note) + '</p>' : '') + '<p>' + E(r.cards.map(kindName).join(' and ') + ' · ' + day(r.when)) + '</p>' + proof(r.proof) + '</div></details></li>').join('') + '</ul></section>';
+}
+// one model on every card: speed, what the card costs, dollars for each token a second
+const drew = (x, G) => { const r = x.how === 'measured' && G.runs[x.near], w = r && (r.drawn || r.watts); return w ? '<span class="kind">at ' + num(w) + ' W</span>' : ''; };
+function across(m, G, mem) {
+  const F = D.fits, rows = F.cards.map((c, i) => { const cell = G.g[i][mem][0]; return cell && cell[2] != null ? [c, G.answers[cell[2]], F.usd[c[0]]] : null; }).filter(Boolean).sort((p, q) => (p[1].how === 'maker') - (q[1].how === 'maker') || q[1].value - p[1].value);
+  const top = Math.max(...rows.map(r => r[1].value)), at = scale(Math.min(10, ...rows.map(r => r[1].value)), Math.max(100, ...rows.map(r => r[1].high || r[1].value))), paid = rows.map(r => r[2] && r[1].how !== 'maker' ? r[2][0] / r[1].value : null), least = Math.min(...paid.filter(Boolean));
+  return '<div class="head pt"><span>' + E(m.name + ', ' + F.memories[mem].gb + ' GB memory') + '</span>' + ticks(at, [10, 100].filter(x => x <= top), 'tokens a second') + '<span class="n"' + tip('One chat, writing. Full dot: measured. Hollow: worked out.') + '>tok/s</span><span class="n"' + tip('Dollars for the card alone, then dollars for each token a second. ' + [...new Set(Object.values(F.usd).map(u => u[1]))].filter(Boolean).join('. ')) + '>price</span></div><ul class="rows">' + rows.map(([c, x, u], i) => '<li class="pt"><span><span class="name">' + E(c[1]) + '</span><span class="kind">' + E(G.files[x.file].name) + '</span></span>' + point(at, x.value, { hollow: x.how !== 'measured', low: x.low, high: x.high, good: x.how === 'measured' }) + '<span class="n">' + (x.how === 'measured' ? '' : x.how === 'maker' ? '&lt;' : '~') + E(three(x.value)) + '</span><span class="n sub">' + (u ? '$' + num(u[0]) + (paid[i] ? '<span class="kind"' + (paid[i] === least ? ' style="color:var(--best)"' : '') + '>$' + (+paid[i]).toFixed(1) + ' a tok/s</span>' : '') : '') + drew(x, G) + '</span></li>').join('') + '</ul>';
+}
+async function drawCell() {
+  const el = cellAt && $('cell'); if (!el) return;
+  const [m, k] = cellAt.split('|'), T = D.tried[$('goal').value] || D.tried[''], c = (T.table[m] || {})[k], h = !c && T.holes.find(h => h.means === m && h.card === k);
+  if (!c && !h) return;
+  const rows = await rowsOf(c ? c[3].slice(0, 8) : h.best);
+  el.innerHTML = '<p class="sub">' + E(c ? place(k) + ': ' + many(c[2], 'try', 'tries') + ', ' + c[1] + ' settled, ' + c[0] + ' kept.' + (c[2] > 8 ? ' The newest 8:' : '') : 'Never tried on the ' + place(k) + '. On other cards kept ' + h.kept + ' of ' + h.settled + (h.gain ? ', ' + num(h.gain) + ' times as good at the middle' : '') + '.' + (rows.length ? ' What gained most:' : '')) + '</p>' + (rows.length ? list(rows) : '');
+}
+document.addEventListener('click', async e => { const b = e.target.closest('[data-cell]'); if (!b) return; const id = b.dataset.cell; cellAt = cellAt === id ? '' : id; $('tried').outerHTML = tried(); await drawCell(); const n = document.querySelector('[data-cell="' + id + '"]'); if (n) n.focus({ preventScroll: true }); });
+// the cards under the kind of work their best is of: a number is only compared with its own kind
+function kindsOfWork(best) {
+  const by = new Map();
+  for (const b of best) { const t = b.heads[0], k = t ? cap(jobWord(t.job)) : 'Nothing measured yet'; by.set(k, (by.get(k) || []).concat(b)); }
+  return [...by].map(([k, rows]) => { const m = new Set(rows.map(b => b.heads[0] && b.heads[0].model)); return [k, rows, m.size === 1 ? [...m][0] : '']; }).map(([k, rows, model]) => [k, rows.sort((p, q) => p.heads[0] && q.heads[0] && p.heads[0].unit === 'tok/s' && q.heads[0].unit === 'tok/s' ? q.heads[0].value - p.heads[0].value : 0), model]);
+}
+function cardRow(b, model) {
+  const groups = {}, top = b.heads[0], many1 = / (\d+) of them|, (\d+) of them/.exec(b.card.name);
+  for (const r of b.runs) (groups[r.job + '|' + r.unit] = groups[r.job + '|' + r.unit] || []).push(r);
+  const priv = r => (r.proof || []).length && r.proof.every(p => /kept private/.test(p.text));
+  const s = b.now.find(s => s.at) || b.now[0], sameKind = s && s.at && b.climb && b.climb.now;
+  const bestNote = top ? [top.limit ? 'But: ' + top.limit + '.' : '', b.passed ? b.passed + '.' : '', b.ceiling ? ceils(b.ceiling) : ''].filter(Boolean) : [], more1 = top ? [b.after.length ? many(b.after.length, 'speed change', 'speed changes') + ' kept since' + (b.bare ? ', ' + b.bare + ' without a number that belongs here' : '') + '. It may be faster now.' : '', priv(top) ? 'Its proof is kept private.' : ''].filter(Boolean) : [];
+  const serves = s && s.at && !sameKind, odd = b.now.filter(s => s.note && s.at);   // the mark stands only where a reader must know more
+  const nowNote = b.now.length ? b.now.map(s => (b.now.length > 1 && s.slot ? cap(s.slot) + ': ' : '') + s.what + ', since ' + day(s.since) + '.' + (s.at ? ' ' + cap(jobWord(s.at.job)) + ', ' + speed(s.at) + '.' : '') + (s.note ? ' ' + s.note : '')) : ['What runs on it now is not written down.'];
+  let out = '<li><details><summary class="c"><span><b>' + E(place(b.card.kind)) + '</b>' + (!model && top && top.model ? '<span class="kind">' + E(top.model) + '</span>' : '') + '</span><span class="plot">' + spark(b) + '</span><span class="n sub">' + (top && top.agents && !thing ? top.agents : '') + '</span>' +
+    '<span class="n"><span class="top">' + (top ? E(three(top.value) + unit(top.unit)) : '–') + '</span></span><span class="n now"><span' + tip(nowNote.join('\n')) + '>' + (liveAt(b) || s && s.at && sameKind ? E(three(s.at.value) + unit(s.at.unit)) + (liveAt(b) ? note(['Of another kind of work than the best: ' + jobWord(s.at.job) + '.'].concat(nowNote)) : '') : serves ? '<i class="key o"></i>' : '') + '</span></span></summary><div class="body">' + (b.climb ? '<div class="plot">' + climb(b) + '</div>' : '');
+  out += '<p><b>' + E(b.card.name) + '.</b> ' + (top ? 'Best ever: ' + E(speed(top) + ', ' + low(top.job) + (top.model ? ', ' + top.model : '') + ', ' + stamp(top)) + '. ' + link(top.proof) : 'No number here has its job and its agents written down, so no best can be asked for.') + '</p>' + bestNote.concat(more1).map(x => '<p>' + E(x) + '</p>').join('') + (b.writes ? '<p>' + E(upTo(b.writes)) + ' ' + link(b.writes.proof) + '</p>' : '') + (b.ceiling ? '<p>' + link(b.ceiling.proof) + '</p>' : '') +
+    quality(b.quality) + watts(b.power) + (thing || D.away ? '' : '<p><b>Runs now.</b></p>' + b.now.map((s, i) => '<p>' + E(nowNote[i]) + '</p>' + proof(s.proof)).join('') + (b.now.length ? '' : '<p>' + E(nowNote[0]) + '</p>'));
+  for (const k in groups) {
+    if (!groups[k].some(r => r.agents)) continue;
+    const g = groups[k], high = Math.max(...g.map(r => r.value)), faint = r => r.low ? ';opacity:.4' : '';
+    out += '<p><b>' + E(cap(g[0].job)) + '</b>, ' + E(g[0].unit) + '</p><div class="speed">' + g.map(r => '<span>' + E(agents(r) || 'one run') + '</span><span class="bar" style="width:' + (100 * r.value / high).toFixed(1) + '%' + faint(r) + '"></span><span class="v">' + E(num(r.value)) + note(r.limit ? [cap(r.limit) + '.'] : []) + '</span>').join('') + '</div>' +
+      '<details class="how"><summary>How each was measured</summary>' + g.map(r => '<p><b>' + E(speed(r)) + '</b>' + E((r.before ? ', before it ' + num(r.before) : '') + '. ' + stamp(r) + '. ' + [r.recipe || r.what, r.limit, cap(r.note), cap(r.about)].filter(Boolean).join('. ')) + '</p>' + proof(r.proof)).join('') + '</details>';
+  }
+  const one = b.runs.filter(r => !groups[r.job + '|' + r.unit].some(x => x.agents));
+  if (one.length) out += '<details class="how"><summary>' + many(one.length, 'other number', 'other numbers') + '</summary>' + one.map(r => '<p><b>' + E(gave(r)) + '</b>. ' + E([stamp(r), r.what, r.note].filter(Boolean).join('. ')) + '</p>' + proof(r.proof)).join('') + '</details>';
+  if (b.climb && b.climb.dots.length > 1) out += '<details class="how"><summary>Every dot of the picture</summary>' + b.climb.dots.map(r => '<p><b>' + E(speed(r)) + '</b> ' + E([day(r.when), r.was ? 'before the change' : '', r.recipe || r.what, r.limit].filter(Boolean).join('. ')) + '</p>').join('') + '</details>';
+  if (b.runs.some(r => (r.proof || []).some(p => /kept private/.test(p.text)))) out += '<p>A proof that names a person or a private place stays off this page. On the computer it was measured on <code>hillclimb best --card ' + E(b.card.kind) + '</code> names it.</p>';
+  if (D.fits && (b.card.kind in D.fits.bare || D.fits.cards.some(c => c[0] === b.card.kind))) out += '<button data-fit="' + E(b.card.kind) + '">What fits on it?</button>';
+  if (b.after.length) out += '<p><b>Kept since the best:</b></p><ul class="near">' + b.after.slice(0, 8).map(ref).join('') + '</ul>';
+  return out + house('card') + '</div></details></li>';
+}
+
+// the recipes of each model: how far each came, and which came from which
+const setups = async m => { if (!loaded[m.part]) loaded[m.part] = fetch(m.part).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(x => Object.assign(x.recipes, { packs: x.packs, fits: x.fits })); try { return await loaded[m.part]; } catch (e) { delete loaded[m.part]; return null; } };
+const fitsSetup = r => fits({ cards: r.cards, goal: r.goal });
+// a recipe by what it is: model, card, what for, from its fields; the words it was written down with stand under that
+const titleOf = (r, model) => { const c = (r.cards || []).map(kindName).join(' and '), g = D.goals[r.goal]; return cap([model && c ? model + ' on ' + c : model || c, g ? 'for ' + g.toLowerCase() : ''].filter(Boolean).join(', ')) || brief(r.what, 60); };
+function setupRow(r, names, far, open, model) {
+  const flat = t => Array.isArray(t) ? t.join('; ') : String(t || ''), par = (h, t) => t && t.length ? '<p><b>' + h + '</b> ' + E(flat(t)) + '</p>' : '', name = brief((r.plain || r).what, small ? 64 : 110);
+  const from = (r.parents || []).filter(p => p.includes('/')).map(p => '<a href="#' + E(short(p)) + '">' + E(names[p] || short(p)) + '</a>').join(', ');
+  const held = r.state === 'dead' ? 'Ended' : r.state === 'parked' ? 'Set aside' : 'But', because = r.state === 'parked' ? r.parked || r.why : r.why, untried = r.next && /^untried/.test(r.next) ? '' : r.untried;
+  const own = [['Gave', r.gave], [held, because], ['Next', r.next || untried]].filter(x => x[1] && x[1].length), P = r.plain, lead = P ? [['Gave', P.gave], [held, P.but], ['Next', P.next]].filter(x => x[1]) : own, cutAt = small ? 90 : 170;   // what a glance needs, each in one breath; all of it stands below
+  const whole = (name.replace(/ \.\.\.$/, '') !== cap(r.what) ? '<p>' + E(cap(r.what)) + '</p>' : '') + own.filter(x => P || brief1(flat(x[1]), cutAt) !== cap(flat(x[1]))).map(x => par(x[0] + ':', x[1])).join('') + (r.verdict !== r.why ? par('Verdict:', r.verdict) : '') + par('In doubt:', r.suspect) + par('What would settle it:', r.control) +
+    par('Cause:', r.mechanism) + par('Ruled out:', r.ruled_out) + (r.next ? par('Not tried yet:', untried) : '') + par('Opens again when:', r.opens) + par('Carried on by:', r.follows) + (r.note !== r.what ? par('How it was set up:', r.note) : '') + par('Parts:', r.uses) + par('Command or recipe:', r.command) + par('Version of the model:', r.version) +
+    (r.tries ? '<p><b>' + many(r.tries.length, 'try', 'tries') + ' made on it:</b></p><ul class="near">' + r.tries.slice(0, 12).map(ref).join('') + '</ul>' : '') + proof(r.proof) + '<p><code>hillclimb show ' + E(short(r.id)) + '</code></p>';
+  return '<details class="p"' + (open ? ' open' : '') + (far ? ' style="margin-left:' + Math.min(far, 6) * 13 + 'px"' : '') + '><summary><span><span class="name">' + E(titleOf(r, model)) + '</span><span class="kind">' + E(name) + '</span></span><span class="n sub">' + E(D.stands[r.state]) + '</span></summary><div class="body"><dl>' + (r.when ? '<dt>Since</dt><dd>' + E(day(r.when)) + '</dd>' : '') + lead.map(x => '<dt>' + x[0] + '</dt><dd>' + E(P ? flat(x[1]) : brief1(flat(x[1]), cutAt)) + '</dd>').join('') + (from ? '<dt>From</dt><dd>' + from + '</dd>' : '') + '</dl>' +
+    '<details class="how"><summary>All that is written down</summary>' + whole + '</details></div></details>';
+}
+function modelRow(m) {
+  const rs = m.recipes.filter(r => fits({ cards: r[2], goal: r[1] })), left = rs.filter(r => D.left.includes(r[0])).length;
+  return !rs.length && (!m.packs || $('card').value || $('goal').value) ? '' : '<li><details data-model="' + D.models.indexOf(m) + '"><summary class="m"><span class="name">' + E(m.name === 'kept private' ? 'A model whose name is kept private' : m.name) + '</span><span class="where">' + E(m.family || '') + '</span>' + odds({ n: rs.length, kept: left }, left + ' of ' + many(rs.length, 'recipe', 'recipes') + ' with something left to try.') + '<span class="n">' + (rs.length || '–') + '</span></summary><div class="body"></div></details></li>';
+}
+async function fill(el, all) {
+  const m = D.models[el.dataset.model], got = await setups(m), box = el.querySelector('.body');
+  if (!got) { box.innerHTML = '<p>Its part of the record could not be loaded.</p>'; return; }
+  const names = Object.fromEntries(got.map(r => [r.id, brief((r.plain || r).what, 60)])), rs = got.filter(fitsSetup), left = rs.filter(r => D.left.includes(r.state)).sort((a, b) => String(b.when || '').localeCompare(String(a.when || '')));
+  const pack = p => { const par = (h, t) => t ? '<p><b>' + h + '</b> ' + E(t) + '</p>' : ''; return '<details class="p"><summary><span class="name">' + E(p.name) + '</span><span class="n sub">' + (p.gb ? E(three(p.gb)) + ' GB' : 'size not said') + '</span></summary><div class="body"><p>' + E([p.whatif ? 'Not made, worked out' : '', p.kind, p.format].filter(Boolean).join(' · ')) + '</p>' + par('Quality against the full model:', p.quality || 'not measured') + par('Exam:', p.exam || 'not taken') + par('Fastest measured:', p.speed || 'not measured') + (p.note ? '<p>' + E(p.note) + '</p>' : '') + proof(p.proof) + '</div></details>'; };
+  box.innerHTML = '<p>' + E([m.size, m.about].filter(Boolean).join('. ')) + '</p>' + (m.proof ? '<p>' + m.proof.filter(p => href(p.href)).map(p => '<a href="' + E(p.href) + '">' + E(p.text) + '</a>').join(', ') + '</p>' : '') +
+    (!rs.length ? '' : '<p><b>' + (left.length ? 'Something left to try, the newest first' : 'Nothing left to try is written down') + '</b></p>' + left.slice(0, all ? 999 : 8).map(r => setupRow(r, names)).join('') + (left.length > 8 && !all ? '<button data-all>' + (left.length - 8) + ' more</button>' : '') +
+    '<details class="how"><summary>All ' + rs.length + ', each under the one it came from</summary>' + rs.map(r => setupRow(r, names, r.far)).join('') + '</details>') +
+    (got.packs.length ? '<details class="how"><summary>' + many(got.packs.length, 'file', 'files') + ' it comes in: size, quality, speed</summary>' + got.packs.map(pack).join('') + '</details>' : '');
+}
+document.addEventListener('toggle', e => { const el = e.target; if (el.dataset && 'across' in el.dataset) shown.across = +el.open; if (el.open && el.dataset && el.dataset.model && !el.querySelector('.body').innerHTML) fill(el); }, true);
+document.addEventListener('click', e => { const b = e.target.closest('[data-all]'); if (b) fill(b.closest('[data-model]'), true); });
+
+// what fits: a card, a memory and a model in, at most three files out; every answer was worked out when the page was written
+const Q = { card: 0, model: 0, memory: null, way: 0 };
+const WAY = ['1', '2', '2, in two computers'];
+const lead = i => { const m = D.models[i]; return m && m.fits; };
+Q.model = Math.max(0, D.models.findIndex(m => m.fits));
+function ask(kind) { const bare = D.fits.bare[kind]; Q.card = Math.max(0, D.fits.cards.findIndex(c => c[0] === (bare == null ? kind : 'none'))); Q.memory = bare == null ? null : bare; }
+async function answers() {
+  const F = D.fits, c = F.cards[Q.card], m = D.models[Q.model], mem = Q.memory == null ? c[3] : Q.memory, way = c[2] ? Q.way : 0;
+  const got = await setups(m), G = got && got.fits, cell = G && G.g[Q.card][mem][way];
+  const pick = (id, rows, at) => '<select data-ask="' + id + '" aria-label="' + cap(id) + '">' + rows.map(([i, t]) => '<option value="' + i + '"' + (i === at ? ' selected' : '') + '>' + E(t) + '</option>').join('') + '</select>';
+  const keys = (id, rows, at) => rows.map(([i, t, s]) => '<button data-set="' + id + '" data-to="' + i + '" aria-pressed="' + (i === at) + '"' + (s ? tip(s) : '') + '>' + E(t) + '</button>').join('');
+  let s = '<div class="head e"><h2>What fits</h2></div><div class="ask">' + pick('card', F.cards.map((c, i) => [i, c[1]]), Q.card) + pick('model', D.models.map((m, i) => [i, m.name]).filter(x => lead(x[0])), Q.model) + '</div><div class="ask"><span><i>Memory, GB</i>' +
+    keys('memory', F.memories.map((x, i) => [i, String(x.gb), 'Read at ' + num(x.gb_s) + ' GB a second' + (x.of ? ', as in ' + x.of : ', assumed') + '.']), mem) + '</span>' + (c[2] ? '<span><i>Cards</i>' + keys('way', WAY.map((t, i) => [i, t]), way) + '</span>' : '') + '</div>';
+  if (!cell) return s + '<p>Its part of the record could not be loaded.</p>';
+  const rows = cell[0].map(i => G.answers[i]), more = cell[1] >= 0 ? G.more[cell[1]] : null;
+  if (rows.length) s += '<div class="head f"><span>tokens a second</span><span class="n"' + tip('Real work where it was measured: whole turns, the prompts counted. Else writing only: the clock starts once the prompt is read. The kind stands under each number.') + '>one chat</span><span class="n"' + tip('The most that was measured with every chat above the floor. Never worked out.') + '>several</span><span class="n"' + tip('Measured, or worked out from the nearest run; then the range that held 8 of 10 such answers.') + '>how sure</span></div>';
+  s += rows.length ? '<ul class="rows">' + rows.map(x => answer(x, G)).join('') + '</ul>' : '<p>No file of this model fits here.</p>';
+  return s + (more ? '<p class="sub">' + E('With ' + three(more[1]) + ' GB more memory ' + more[0] + ' fits too.') + '</p>' : '') + '<details class="how" data-across' + (shown.across ? ' open' : '') + '><summary>Which card for it?</summary>' + across(m, G, mem) + '</details>' + (house('fits') ? '<details class="how"><summary>More exact</summary>' + house('fits') + '</details>' : '');
+}
+function answer(x, G) {
+  const p = G.files[x.file], solo = x.alone && G.runs[x.alone], F0 = D.fits, wrote = jobWord(F0.write), kind = t => '<span class="kind">' + E(t) + '</span>', near = x.near && G.runs[x.near], crowd = x.crowd && G.runs[x.crowd], many = crowd || x.thin && G.runs[x.thin], F = D.fits, sure = x.how === 'measured';
+  const off = x.off || 0, on = p.size == null ? null : Math.max(0, p.size - off), par = t => t ? '<p>' + E(t) + '</p>' : '';
+  const exam = (p.exams || []).map(e => (e.right[0] === e.right[1] ? e.right[0] : e.right[0] + ' to ' + e.right[1]) + ' of ' + e.of + ' solved (' + e.set + ')' + (e.own ? ', ' + (e.own[0] === e.own[1] ? e.own[0] : e.own[0] + ' to ' + e.own[1]) + ' by the problems\' own rules' + (e.judged && e.judged[0] < e.judged[1] ? ' (' + e.judged[0] + ' of ' + e.judged[1] + ' runs kept their programs)' : '') : '')).join('; ');
+  const lies = p.size == null ? 'How large its parts are is not in the record.' : (on > .05 ? three(on) + ' GB on the card' + (off ? ', ' + three(off) + ' GB in memory' : '') + (x.tight ? ', a close fit' : '') : three(off) + ' GB in memory') + (p.table ? '; its lookup table of ' + three(p.table) + ' GB lies in memory or on the disk' : '') + '.';
+  return '<li><details><summary class="f"><span><b class="name">' + E(p.name) + '</b><span class="kind">' + E([cap(x.roles.join(', ')).replace(/^Fastest(?=,|$)/, solo ? 'Fastest, ' + three(x.value) + ' ' + wrote : 'Fastest'), exam ? 'exam ' + (e => (e.right[0] === e.right[1] ? e.right[0] : e.right[0] + ' to ' + e.right[1]) + ' of ' + (e.set.split(', ').pop().startsWith(e.of + ' ') ? e.set.split(', ').pop() : e.of))(p.exams[0]) : p.same ? num(p.same.value) + ' % the same words' : ''].filter(Boolean).join(' · ')) + '</span></span><span class="n">' + (solo ? E(three(solo.value)) + note([cap(wrote) + ': ' + (sure ? '' : 'about ') + num(x.value) + '.']) + kind(jobWord(solo.job)) : (sure ? '' : x.how === 'maker' ? '&lt;' : '~') + E(three(x.value)) + note([]) + kind(wrote)) + '</span><span class="n">' + (crowd ? E(three(crowd.value) + ' for ' + crowd.agents) : '–') + note(!crowd && many ? [cap(speed(many)) + ': ' + many.limit + '.'] : []) + (many ? kind(jobWord(many.job)) : '') + '</span><span class="n sub">' + (sure ? 'measured' : x.how === 'maker' ? 'not at all' : x.low ? E(num(x.low) + '–' + num(x.high)) : 'unknown') + '</span></summary><div class="body">' +
+    (solo ? '<p><b>One chat at work:</b> ' + E([speed(solo), low(solo.job), solo.limit, solo.when && day(solo.when)].filter(Boolean).join(', ')) + '. ' + link(solo.proof) + '</p>' : '') + par((sure ? 'One chat writes at ' + num(x.value) : x.how === 'maker' ? 'One chat writes at less than ' + num(x.value) : 'One chat writes at about ' + num(x.value) + (x.low ? ', likely between ' + num(x.low) + ' and ' + num(x.high) : '')) + ' tok/s. ' + F.trust[x.how]) + (near ? '<p><b>' + (sure ? 'The run:' : 'The nearest run:') + '</b> ' + E([speed(near), near.recipe || near.what, near.limit, near.when && day(near.when)].filter(Boolean).join(', ')) + '. ' + link(near.proof) + '</p>' : '') +
+    (many ? '<p><b>Several at once:</b> ' + E([speed(many), low(many.job), many.limit, many.when && day(many.when)].filter(Boolean).join(', ')) + '. ' + link(many.proof) + '</p>' : par('How many chats it carries is not measured here.')) + (x.many ? '<p><b>Tokens a second of all chats together,</b> ' + E(low(x.many[0]) + ', by how many: ' + x.many[1].map(([n, v]) => n + ': ' + num(v)).join(', ')) + '.</p>' : '') + par(x.copies ? 'It fits on one card: with ' + x.copies + ' cards run one on each, for ' + x.copies + ' times the chats. One chat gets no faster.' : '') +
+    '<p><b>Where it lies:</b> ' + E(lies) + '</p><p><b>Quality:</b> ' + E([exam, p.same ? num(p.same.value) + ' % of its next words are the full model\'s, says ' + p.same.by : ''].filter(Boolean).join('; ') || 'no exam is recorded') + '.</p></div></details></li>';
+}
+async function drawFits() { const el = $('fits'); if (el && shown.fits) { const s = await answers(); if ($('fits')) $('fits').innerHTML = s; } }
+document.addEventListener('change', e => { const k = e.target.dataset && e.target.dataset.ask; if (k) { Q[k] = +e.target.value; if (k === 'card') Q.memory = null; drawFits().then(() => { const n = document.querySelector('[data-ask="' + k + '"]'); if (n) n.focus({ preventScroll: true }); }); } });
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-set]'), f = e.target.closest('[data-fit]');
+  if (b) { const to = b.dataset; Q[to.set] = +to.to; drawFits().then(() => { const n = document.querySelector('[data-set="' + to.set + '"][data-to="' + to.to + '"]'); if (n) n.focus(); }); }
+  if (f) { if (f.dataset.fit) ask(f.dataset.fit); else if ($('card').value) ask($('card').value); shown.fits = 1; draw().then(() => { $('fits').scrollIntoView(); $('fits').querySelector('select').focus({ preventScroll: true }); }); }
+});
+const list0 = rows => rows.length ? list(rows) : '';
+let turn = 0;
+function models() {
+  const rows = D.models.map(modelRow).filter(Boolean), n = D.models.reduce((s, m) => s + m.recipes.filter(r => fits({ cards: r[2], goal: r[1] })).length, 0);
+  if (!rows.length || D.away && !n) return '';
+  if (!shown.models) return '<section id="models" class="shut"><button data-more="models" data-step="1">' + many(n, 'recipe', 'recipes') + '</button></section>';
+  return '<section id="models"><div class="head m"><h2>Recipes by model</h2><span class="where"></span><span' + tip('One square for each recipe; the dark ones have something left to try.') + '>left</span><span class="n">recipes</span></div><ul class="rows">' + rows.join('') + '</ul></section>';
+}
+async function draw() {
+  const mine = ++turn, F = {};
+  for (const k of ['last', 'closed', 'silent']) F[k] = D[k].filter(fitsId);
+  F.wanted = $('goal').value ? [] : D.wanted.filter(fits); F.next = D.next.filter(fits); F.ideas = D.ideas.filter(fits);
+  const [last, closed, silent] = await Promise.all(['last', 'closed', 'silent'].map(k => rowsOf(F[k].slice(0, shown[k]))));
+  if (mine !== turn) return;
+  const best = D.best.filter(b => !$('card').value || b.card.kind === $('card').value);
+  const empty = !Object.keys(D.names).length && !D.best.length;
+  if (empty) { $('main').innerHTML = begin() + '<h2>An empty record</h2><p>Add the first number you measured, and it appears here:</p><p><code>python3 -m hillclimb add 3.1 "% sign up" --job "readers of the page" --proof "the counter"</code></p>'; return; }
+  runs();
+  const mineCard = chosen(), foreign = mineCard && !D.best.some(b => b.card.kind === $('card').value), young = !mineCard && !$('goal').value && D.first && D.first.rows.length;   // young: a record that begins says what to start with, and no empty table
+  $('goal').hidden = !!foreign && !$('goal').value;   // a goal sorts what was tried, and on this card nothing was
+  const stranger = mineCard || young && !F.next.length, sHead = '<div class="head s"><h2>Try next</h2><span class="n"' + tip('How many settled tries of this kind helped, on the cards measured in this record.') + '>helped</span><span class="n"' + tip('How many times as good those that helped made it, at the middle.') + '>by</span></div>',
+    ours = title => '<div class="head t"><h2>' + title + '</h2><span class="where"></span><span' + tip('One square for each settled try of the same kind; the dark ones were kept.') + '>kept</span><span' + tip('What kept tries of this kind gained at the middle; the grey line is how far off our forecasts of this kind usually are. A ring is a forecast with its range.') + '><svg height="14" aria-label="usual gain, times">' + [1, 2, 4].map(x => '<text x="' + at(x) + '%" y="12" text-anchor="middle">' + x + '×</text>').join('') + '</svg></span><span class="n">cost</span></div>';
+  $('main').innerHTML = (mineCard ? '' : begin()) +
+    (foreign || young && !best.some(b => b.heads[0]) ? '' : '<section id="best">' + kindsOfWork(best).map(([word, rows, model], i) => '<div class="head c"><span class="of"><h2>' + E(word) + '</h2>' + ([model, (D.says || {})[low(word)]].some(Boolean) ? '<span class="kind">' + E([model, (D.says || {})[low(word)]].filter(Boolean).join(', ')) + '</span>' : '') + '</span><span class="n"' + (i || thing ? '></span><span></span><span></span>' : tip('How many chats at once the best was measured with. The number beside it is what all of them get together.') + '>chats</span><span class="n"' + tip('Tokens a second, the best ever measured of this kind of work. Every line has its own scale: rank the numbers, not the pictures.') + '><i class="key"></i>tok/s</span>' + (D.away ? '<span></span>' : '<span class="n now"' + tip('What serves today. A ring alone: it serves, and its number is of another kind of work; open the row.') + '><i class="key o"></i>now</span>')) + '</div><ul class="rows">' + rows.map(b => cardRow(b, model)).join('') + '</ul>').join('') + '</section>') + (D.fits ? '<section id="fits">' + (shown.fits || !mineCard && D.run || mineCard && !(D.fits.cards.some(c => c[0] === $('card').value) || $('card').value in D.fits.bare) ? '' : '<button data-fit="">' + (mineCard ? 'Another model, longer chats' : 'What fits?') + '</button>') + '</section>' : '') +
+    (D.away && !mineCard && !F.next.length ? '' : !mineCard && !shown.next ? '<section id="next" class="shut">' + more('next', F.next.length, 5, 'Try next') + '</section>' : '<section id="next">' + (stranger ? sHead + changes(mineCard ? changesFor(mineCard) : D.first.changes) : ours('Try next')) + (mineCard && F.next.length ? shown.own ? ours('In this record') : '<button data-more="own" data-step="1">' + many(F.next.length, 'more', 'more') + ' in this record</button>' : '') + (stranger && !shown.own ? '' : list(F.next.slice(0, shown.next), none('Nothing open', 'Nothing open. Write down one change you could try: python3 -m hillclimb record changes what="Bigger batches" goal=speed means=engine')) + more('next', F.next.length, 20) +
+      (shown.next <= 3 && F.next.length > 3 ? '' : list0(F.ideas.slice(0, shown.ideas)) + more('ideas', F.ideas.length, 10, many(F.ideas.length, 'idea', 'ideas') + ' from other cards') +
+      (silent.length ? list0(silent) : '') + more('silent', F.silent.length, 20, F.silent.length + ' gone silent') +
+      (shown.wanted ? wanted(F.wanted.slice(0, shown.wanted)) : '') + more('wanted', F.wanted.length, 10, F.wanted.filter(r => !(r.stops || []).length).length + ' models of others'))) + '</section>') +
+    (!shown.last || !D.last.length && D.first ? '<section id="last" class="shut">' + more('last', F.last.length, 5, 'Measured last') + '</section>' : '<section id="last"><div class="head e"><h2>Measured last</h2><span class="n"' + tip('How each try ended. With a number: how many times as good it came out; under 1 it was worse.') + '>result</span></div>' + list(last, none('Nothing measured', 'No change was measured yet.')) + more('last', F.last.length, 20) + '</section>') +
+    (!shown.closed ? '<section id="closed" class="shut">' + more('closed', F.closed.length, 10, 'Closed and why') + '</section>' : '<section id="closed"><div class="head e"><h2>Closed</h2>' + (closed.some(r => r.came || r.gain && r.gain.x) ? '<span class="n"' + tip('How many times as good it came out, where the record holds a number; it was closed all the same, and the row says why.') + '>times as good</span>' : '') + '</div>' + list(closed, none('Nothing closed', D.last.length ? 'No try ended without a gain.' : 'No try was closed yet.'), true) + more('closed', F.closed.length, 20) + '</section>') + (foreign ? '' : tried() + pairs()) + models();
+  await drawFits(); await drawCell();
+}
+async function openFits() { shown.fits = 1; await draw(); $('fits').scrollIntoView(); }
+async function find() {
+  const words = $('q').value.toLowerCase().split(/\s+/).filter(w => w.length > 1), box = $('found');
+  box.hidden = !words.length;
+  if (!words.length) return;
+  const all = Object.keys(D.names);
+  await Promise.all([...new Set(all.map(i => i in PLANS ? 'plans' : (/^\d{4}-\d\d/.test(D.names[i][1]) ? D.names[i][1].slice(0, 7) : 'undated')))].map(m => rowsOf(all.filter(i => !D.rows[i] && (i in PLANS ? 'plans' : (/^\d{4}-\d\d/.test(D.names[i][1]) ? D.names[i][1].slice(0, 7) : 'undated')) === m).slice(0, 1))));
+  const text = r => [r.plain, r.what, r.note, r.why, r.model, r.engine, r.box, (r.cards || []).map(kindName).join(' '), (r.cards || []).join(' ')].join(' ').toLowerCase();
+  const T = all.map(i => D.rows[i]).filter(r => r && fits(r)).map(r => [r, text(r)]);
+  const df = words.map(w => T.filter(x => x[1].includes(w)).length);
+  const hits = T.map(([r, t]) => { let n = 0, s = 0; words.forEach((w, i) => { if (t.includes(w)) { n++; s += 1 / (1 + df[i]) + (r.what.toLowerCase().includes(w) ? .5 : 0); } }); return [n, s, r]; })
+    .filter(x => x[0] === words.length || words.length > 2 && x[0] >= words.length - 1).sort((a, b) => b[0] - a[0] || b[1] - a[1] || String(b[2].when).localeCompare(String(a[2].when)));
+  const n = s => hits.filter(h => h[2].state === s).length;
+  box.innerHTML = '<h2>' + many(hits.length, 'try', 'tries') + ' like it</h2>' + (hits.length ? '<p class="sub">' + [n('kept') + ' kept', n('closed') + ' closed', n('open') + ' open', n('noted') + ' measured only'].join(', ') + (hits.length > 25 ? '. The nearest 25:' : '') + '</p>' : '') + list(hits.slice(0, 25).map(h => h[2]), 'No try holds these words. That is an answer too: it was not tried, or not written down.');
+  const got = (await Promise.all(D.models.map(async m => (await setups(m) || []).filter(fitsSetup).map(r => [m, r, JSON.stringify([m.name, r]).toLowerCase()])))).flat().filter(x => words.every(w => x[2].includes(w)));
+  got.sort((a, b) => words.filter(w => b[1].what.toLowerCase().includes(w)).length - words.filter(w => a[1].what.toLowerCase().includes(w)).length || String(b[1].when || '').localeCompare(String(a[1].when || '')));
+  if (got.length && $('q').value.toLowerCase().split(/\s+/).filter(w => w.length > 1).join() === words.join()) box.innerHTML += '<h2>' + many(got.length, 'recipe', 'recipes') + ' with these words</h2>' + got.slice(0, 15).map(x => setupRow(x[1], {}, 0, false, x[0].name)).join('') + (got.length > 15 ? '<p class="sub">The nearest 15 stand here.</p>' : '');
+}
+async function jump() {
+  const h = decodeURIComponent(location.hash.slice(1)), k = [...$('card').options].find(x => h && x.value === h); if (k) { $('card').value = h; await draw(); return; }
+  const id = Object.keys(D.names).find(i => short(i) === h), one = $('one');
+  if (h === 'fits' && D.fits) return openFits();
+  if (!id && h.includes(':') || !id && h && D.models.some(m => m.recipes.length) && !$(h)) {   // a recipe: in the part of its model
+    for (const m of D.models) {
+      const got = await setups(m), r = got && got.find(x => short(x.id) === h);
+      if (r) { one.hidden = false; one.innerHTML = setupRow(r, Object.fromEntries(got.map(x => [x.id, brief((x.plain || x).what, 60)])), 0, true, m.name) + '<button class="more" data-shut>Shut</button>'; one.scrollIntoView(); return; }
+    }
+  }
+  if (!id) { one.hidden = true; return; }
+  const [r] = await rowsOf([id]);
+  one.hidden = false;
+  one.innerHTML = r ? '<h2>One try</h2><ul>' + item(r, true) + '</ul><button class="more" data-shut>Shut</button>' : '<h2>One try</h2><p>Its part of the record could not be loaded.</p>';
+  one.scrollIntoView();
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.more) { const k = b.dataset.more, had = b.closest('section').querySelectorAll('.rows > li').length; shown[k] += +b.dataset.step; if (k === 'own') shown.next = Math.max(5, shown.next); draw().then(() => { const s = $(k) || $('next'), n = s.querySelectorAll('.rows > li')[had], to = (n || s).querySelector('summary, button, a'); if (to) to.focus({ preventScroll: true }); }); }
+  if ('shut' in b.dataset) { history.replaceState(null, '', location.pathname); $('one').hidden = true; }
+});
+async function late() {   // the files behind the page, asked of the server it came from: newer than the page means old numbers
+  if (!location.protocol.startsWith('http')) return;
+  const built = Date.parse(D.built), newer = [];
+  await Promise.all(D.asks.map(async f => { try { const r = await fetch(f, { method: 'HEAD', cache: 'no-store' }), t = Date.parse(r.headers.get('Last-Modified')); if (r.ok && t > built + 1000) newer.push(t); } catch (e) { /* not served: nothing to compare */ } }));
+  if (newer.length) { $('late').hidden = false; $('late').textContent = 'The record has changed since this page was written, by ' + many(newer.length, 'file', 'files') + '. The newest change came ' + Math.max(1, Math.round((Math.max(...newer) - built) / 60000)) + ' minutes after it.'; }
+}
+{   // whoever comes by an old address is told once what became of it; with a plan in the link, what took its place
+  const by = new URLSearchParams(location.search).get('moved'), M = D.moved, words = by !== null && M && (typeof M === 'string' ? M : M[by] || M['']);
+  if (words) { $('was').hidden = false; $('was').innerHTML = E(words).replace(/`([^`]+)`/g, '<code>$1</code>'); }
+}
+const C = D.counts, FC = D.forecasts;
+$('sum').textContent = new Date(D.built).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const LATE = FC.lately;
+if (LATE) $('held').innerHTML = '<details><summary><span><b>' + LATE.inside + ' of ' + LATE.n + '</b> forecasts held' + (LATE.since ? ' since ' + E(day(LATE.since)) : '') + '</span><span class="all">' + LATE.by.map(g => '<span class="who">' + E(g.name) + odds({ n: g.n, kept: g.inside }, g.inside + ' of ' + g.n + ' lay inside the range said before.') + '</span>').join('') + '</span>' + (ten => ten.length ? '<span class="sub">Of the last ten held: ' + E(ten.map(g => g.ten + (g.name === 'Processor helps' ? ' where the processor helps' : ' for ' + g.name + ' cards alone')).join(', ')) + '</span>' : '')(LATE.by.filter(g => 'ten' in g).reverse()) + '</summary><div class="body"><p>A forecast holds when what was measured lies inside the range written down before the run. Speeds stand by the maker of the card, those with a part of the model in main memory (processor helps) and what a change brings by themselves, the worst first' + (LATE.by.some(g => g.missed.length) ? '; for each that did not hold the cause, the range, and what was measured' : '') + '.</p>' +
+  LATE.by.filter(g => g.missed.length).map(g => '<p><b>' + E(g.name) + ', ' + g.inside + ' of ' + g.n + '</b></p>' + [...new Set(g.missed.map(f => f.missed || 'No cause is written down.'))].map(why => '<p>' + E(why) + '</p><ul class="near">' + g.missed.filter(f => (f.missed || 'No cause is written down.') === why).map(f => '<li class="miss"><span>' + E(brief(f.what.replace(/^One chat, writing: /, ''), small ? 60 : 110)) + '</span><span class="n">' + E(num(f.low) + ' to ' + num(f.high)) + '</span><b class="n">' + E(num(f.measured) + (f.unit === 'x' ? '×' : ' ' + f.unit)) + '</b></li>').join('') + '</ul>').join('')).join('') + '</div></details>';
+const opts = rows => rows.map(([k, v]) => '<option value="' + E(k) + '">' + E(v) + '</option>').join(''), group = (name, rows) => rows.length ? '<optgroup label="' + E(name) + '">' + opts(rows) + '</optgroup>' : '';
+$('card').innerHTML = !D.run ? '<option value="">Card</option>' + opts(Object.entries(D.kinds)) : '<option value="">' + (D.first ? E(D.first.kind === 'none' ? 'This computer' : 'Your ' + D.first.here.split(',')[0]) : 'What runs on my computer?') + '</option><option value="none">No graphics card</option>' +
+  [['nvidia', 'NVIDIA'], ['amd', 'AMD'], ['intel', 'Intel'], ['apple', 'Apple']].map(([m, name]) => group(name, D.run.cards.filter(c => c[3] === m && !c[5]).map(c => [c[0], c[1].replace(/^Apple /, '')]))).join('') + group('Measured here', Object.entries(D.kinds));
+$('card').classList.toggle('asks', !!D.run);
+$('card').hidden = !D.run && Object.keys(D.kinds).length < 2;
+document.body.classList.toggle('thing', thing);
+$('goal').innerHTML = '<option value="">Goal</option>' + Object.entries(D.goals).map(([k, v]) => '<option value="' + E(k) + '">' + E(v) + '</option>').join('');
+$('foot').innerHTML = '<details class="how"><summary>How this page is made</summary><p>' + (D.away ? E('Behind it is the ' + D.title + ', our own record: ' + C.levers + ' changes tried on our own computers, ' + C.kept + ' of them kept, ' + C.closed + ' given up, the others open or only measured. A part of them is told here, all are counted. Every number comes out of that record when the page is written, and the page does not go out when one does not. The program that does it is to follow in a repository of its own.') : E(D.title + ': ' + many(C.levers, 'try', 'tries') + ', ' + [C.kept + ' kept', C.closed + ' closed', C.open + ' open', C.noted + ' measured only'].join(', ')) + '. Every number is computed from the record when the page is written; <code>python3 -m hillclimb check</code> goes red when it is not. Try next is ordered by what runs, then what has a measurement, then how often its kind was kept times what that gained.') + '</p>' +
+  (FC.scored ? '<p>Forecasts: ' + E(FC.inside + ' of ' + FC.scored) + ' measured numbers fell inside the range written before. The newest is of ' + E(day(FC.newest)) + '.</p>' : '') + FC.kinds.map(u => '<p><b>' + E(D.means[u.means]) + '.</b> ' + E(u.text) + '</p>').join('') + house('forecasts') + (D.links.length ? '<p>' + D.links.map(l => '<a href="' + E(href(l[1])) + '">' + E(l[0]) + '</a>').join(', ') + '</p>' : '') + '</details>';
+// one tooltip for every mark: mouse, keyboard and finger; what it says is in the opened row too
+const tipBox = $('tip');
+function say(el, x, y) {
+  tipBox.hidden = !el; if (!el) return;
+  tipBox.textContent = el.dataset.tip;
+  const r = el.getBoundingClientRect(), w = tipBox.offsetWidth, h = tipBox.offsetHeight, cx = x == null ? r.left + r.width / 2 : x, top = (y == null ? r.top : y) - h - 12;
+  tipBox.style.left = Math.max(6, Math.min(innerWidth - w - 6, cx - w / 2)) + 'px';
+  tipBox.style.top = (top < 6 ? (y == null ? r.bottom : y) + 16 : top) + 'px';
+}
+const tipOf = e => e.target.closest ? e.target.closest('[data-tip]') : null;
+document.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') say(tipOf(e), e.clientX, e.clientY); });
+document.addEventListener('focusin', e => say(tipOf(e)));
+document.addEventListener('focusout', () => say(null));
+document.addEventListener('click', e => { const el = tipOf(e); if (el && el.classList.contains('note')) { e.preventDefault(); say(el); } else if (!el || !el.matches('.head [data-tip]')) say(null); else say(el); });
+document.addEventListener('scroll', () => say(null), { passive: true });
+addEventListener('keydown', e => { if (e.key === 'Escape') say(null); });
+let wait; $('q').addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(find, 180); });
+for (const i of ['card', 'goal']) $(i).addEventListener('change', () => { draw(); find(); });
+addEventListener('hashchange', jump);
+draw().then(jump); late();
+</script>
+</body>
+</html>
