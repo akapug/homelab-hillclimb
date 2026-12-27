@@ -50,7 +50,7 @@ def catalogue():
                 x.update(shared=gb, gb=round(gb * (.75 if gb > 32 else 2 / 3), 1))   # what macOS lets a card take: llama.cpp prints it as recommendedMaxWorkingSetSize, 5.3 GB of 8, 10.7 of 16, 21.3 of 32, 27 of 36, 48 of 64
             speed = c.get('llama')
             speed = speed.get(str(gb)) if isinstance(speed, dict) else speed
-            out.append(dict(x, **({'llama': speed} if speed else {}), **({'old': c['old']} if c.get('old') else {}), **{k: c[k] for k in ('also', 'pci', 'src') if c.get(k)}, **({'page': 1} if c.get('page') == gb else {})))
+            out.append(dict(x, **({'llama': speed} if speed else {}), **{k: c[k] for k in ('old', 'other', 'also', 'pci', 'src') if c.get(k)}, **({'page': 1} if c.get('page') == gb else {})))
     return out
 
 
@@ -338,8 +338,8 @@ def fitting(a, model, card, memory, n=1, boxes=1, keep=KEEP, plus=()):
         k, z, q, apart = got
         if not x and not q:
             continue
-        if x and z['off'] > memory['gb'] * GIB * USABLE and not q:
-            over.append((x['always'] + x['picked'], p, z['off'] / USABLE / GIB - memory['gb']))
+        if x and z['off'] + x['table'] > memory['gb'] * GIB * USABLE and not q:   # the table too: a file is not said to fit when a part of it would be read from the disk
+            over.append((x['always'] + x['picked'], p, (z['off'] + x['table']) / USABLE / GIB - memory['gb']))
             continue
         at = dict(z, off=z['off'] or 0)
         many, thin = (None, None) if apart else crowd(a, p['id'], at)

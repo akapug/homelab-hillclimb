@@ -383,6 +383,10 @@ def run(o):
         if not o.json:
             print('No record is here yet. Before the first number, once: %sstart%s%s' % (SAY, ' --card %s' % shlex.quote(o.card) if o.card else '', ' --memory %g' % o.memory if o.memory else ''))
         return done
+    if o.cmd == 'run' and not o.atlas and not os.path.exists(os.path.join(root, 'atlas.json')):   # the line of the public page, in a folder fresh from the clone: the record its number goes into is made first
+        o.dir, o.no_open = None, True
+        start(o)
+        root = 'my-record'
     a = record.open_atlas(root)
     if o.cmd == 'add':
         return add(o, a)
@@ -797,7 +801,7 @@ def at_it(s=.4):
 def allowed():
     """how many cores this program may use where that is fewer than the computer has (a container, a limit somebody set); None: all of them"""
     try:
-        n = float(real_cores(os.sched_getaffinity(0)))   # 2026-12-27: 16 of the 40 a system counted were 8 cores, and twice the speed was said
+        n = float(real_cores(os.sched_getaffinity(0)) or 'inf')   # 2026-12-27: 16 of the 40 a system counted were 8 cores, and twice the speed was said
         with open('/sys/fs/cgroup/cpu.max') as f:
             most, per = f.read().split()
         n = n if most == 'max' else min(n, int(most) / int(per))
@@ -940,7 +944,7 @@ def draw(a, out=None):
 
 
 def start(o):
-    again = ' '.join(['start'] + [shlex.quote(o.dir)] * bool(o.dir))
+    again = ' '.join([o.cmd] + [shlex.quote(w) for w in (o.dir or getattr(o, 'name', None),) if w])
     root = o.dir or (nearest() if os.path.exists(os.path.join(nearest(), 'atlas.json')) else 'my-record')
     new = not os.path.exists(os.path.join(root, 'atlas.json'))
     every = in_here() if new and not o.card else []
@@ -1001,6 +1005,9 @@ def start(o):
             print('%s is about the %s already, --%s changes nothing in it. For another computer make another record: %sstart another-computer --card "%s"%s' % (
                 a.root, have, 'card' if o.card else 'memory', SAY, o.card or have, ' --memory %g' % o.memory if o.memory else ''))
     path, _ = draw(a)
+    if o.cmd == 'run':
+        print('Your record is new, in %s\n' % a.root, flush=True)
+        return 0
     card = first.mine(a)
     if card and first.begun(a):
         card = at_work(card) if card.get('gb') and card.get('box') == 'this computer' else card
@@ -1234,7 +1241,7 @@ def what_fits(o, a):
         if o.agents and o.agents > 1:
             print('    ' + for_so_many(a, at, o.agents))
         if f['size']:
-            print('    lies: %s%s%s' % (' and '.join('%.3g GB %s' % x for x in ((f['size'] - off, 'on the card'), (off, 'in memory')) if x[0] > .05), ', a lookup table of %.3g GB in memory or on the disk' % p['table'] if p.get('table') else '', ', a close fit' if f['z']['tight'] else ''))
+            print('    lies: %s%s%s' % (' and '.join('%.3g GB %s' % x for x in ((f['size'] - off, 'on the card'), (off, 'in memory')) if x[0] > .05), ', a lookup table of %.3g GB in main memory' % p['table'] if p.get('table') else '', ', a close fit' if f['z']['tight'] else ''))
         for e in p.get('exams') or []:
             span = lambda v: '%d to %d' % tuple(v) if v[0] != v[1] else v[0]
             print('    exam: %s of %d, %s%s' % (span(e['right']), e['of'], e['set'], "; %s by the problems' own rules%s" % (

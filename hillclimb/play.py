@@ -117,9 +117,9 @@ def server(card, new):
 
 
 def devices(exe):
-    """the cards llama.cpp can use here, the one with the most room first -> [(its word for one, the card's name)]"""
+    """the cards llama.cpp can use here, the one with the most room first -> [(its word for one, the card's name, its GB)]"""
     out = subprocess.run([exe, '--list-devices'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, universal_newlines=True, encoding='utf-8', errors='replace').stdout
-    return [x[:2] for x in sorted(re.findall(r'(?m)^\s+(\w+): (.+?) \(\d+ MiB, (\d+) MiB free', out), key=lambda x: -int(x[2]))]
+    return [(i, name, int(gb) / 1024) for i, name, gb, _ in sorted(re.findall(r'(?m)^\s+(\w+): (.+?) \((\d+) MiB, (\d+) MiB free', out), key=lambda x: -int(x[3]))]
 
 
 def cache(repo):
@@ -208,7 +208,7 @@ def play(a, p, card, memory, again, job='one chat', more='', new=False, stay=Fal
     seen = devices(exe)
     if card.get('gb') and not seen:
         raise record.Refused('llama.cpp sees no card here, so it would run on the processor alone and the number would not be of the %s. Is its driver installed? %s --list-devices' % (card['name'], exe))
-    mine = [i for i, name in seen if first.fits.word(card['name']) in first.fits.word(name)]
+    mine = [i for i, name, _ in seen if first.fits.word(card['name']) in first.fits.word(name)] or [i for i, _, gb in seen if card.get('gb') and abs(gb / card['gb'] - 1) < .1]   # Vulkan calls the newest Arc cards "Intel(R) Graphics (BMG G31)": then by its size
     if len(seen) > 1 and mine:   # else it is laid over every card there is
         line += ['--device', mine[0]]
     with socket.socket() as s:

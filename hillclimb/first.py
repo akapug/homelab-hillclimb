@@ -14,11 +14,14 @@ import statistics
 from . import engine, fits, record
 
 NONE = {'kind': 'none', 'name': 'No card', 'gb': 0, 'gb_s': 0}
-HUGE = 4.3     # GB; a table larger than this llama.cpp reads from the disk, row by row, a smaller one it keeps in main memory
+HUGE = 4.3     # GB; a word table larger than this llama.cpp leaves on the disk and reads row by row, unless told (LOADED); a smaller one it keeps in main memory (llama-model-loader.cpp, lazy_read::add, b13731)
+LOADED = ' --lazy-mode off --load-mode none'   # both: without the second the table is only mapped, and read when it is first asked for
+SYSTEM = 7     # GB of main memory left beside such a table: the 4 GiB llama.cpp itself leaves free before it fills memory (common_moe_cache_fit), and what a system at rest holds
 ONE = '-np 1: one chat at a time, and all the room is for it. Unasked, llama-server keeps room for four; a model larger than the card wrote 5 tok/s so, and 10 with this word.'
 HINTS = '--prompt-hints off: your question reaches the model as you wrote it, also from a program that uses tools. A llama.cpp older than 22 December 2026 does not know these words and stops at them: take a newer one, or leave them out.'
 MOE = ('--moe-cache-fit is for a model larger than the room on the card: its busy parts are kept on the card and the rest is fetched from main memory. On one card it wrote 10 tok/s so and 6 without, and read a long question twice as fast. '
        'To see that it worked: early on it prints a line with "same as: -cmoe --moe-cache-mib ...". A llama.cpp from before December 2026 stops at the word: take the newest. If it prints "nothing is changed", no room was left for them: it runs as without the word, slower than said here, and there is nothing to do.')
+TABLE = LOADED.strip() + ': the word table, which is only looked up, is loaded into main memory. Without these words llama.cpp leaves one this large on the disk and reads it from there while it writes.'
 SLACK = .35    # GB of the card --moe-cache-fit leaves unused beside that, read off three starts
 HELD, SPARE, LEFT = .45, .27, 1.07   # GB: what a card's driver keeps; what stays free of it with --fit-target 256, and what llama-server leaves free unasked
 TOKENS = 16384 # tokens a chat has room for in the lines printed; chat in models.json is for these
@@ -55,7 +58,7 @@ def _aside(name, maker, read, makers, least):
 
 
 def place(f, card, memory, chat=0):
-    """where a file lies here, None when it does not fit. A table that is only looked up is no load for the card: a huge one stays on the disk"""
+    """where a file lies here, None when it does not fit. A table that is only looked up is no load for the card, but all of it has to fit into main memory: nothing named here reads its weights from the disk while it writes"""
     shared = card.get('shared')
     held = max(card.get('used') or 0, 0 if shared else HELD)   # used: what other programs hold of it now
     keep = chat + (LEFT if card.get('used') else SPARE) + held   # beside other programs llama-server is left to keep its 1 GB free for them
@@ -65,11 +68,10 @@ def place(f, card, memory, chat=0):
     # a mixture of experts partly in main memory: llama.cpp for NVIDIA cards can keep the busy experts on the card (--moe-cache-fit), as large a part of them as
     # there is room for (kept). For other cards that is not in it yet
     z['kept'] = max(0, 1 - (z['off'] + SLACK) / f['picked']) if z['off'] and card.get('maker') == 'nvidia' and f['picked'] and (f.get('share') or 1) < 1 else 0
-    table = 0 if table > HUGE else table
-    room = memory['gb'] * fits.GIB * fits.USABLE
+    room = lambda gb: gb * fits.GIB * fits.USABLE if table <= HUGE else min(gb * fits.GIB * fits.USABLE, gb * fits.GIB - SYSTEM)
     if shared:
-        return None if z['off'] or f['always'] + f['picked'] + table > shared * fits.GIB * fits.USABLE else z
-    return z if z['off'] + table <= room else None
+        return None if z['off'] or f['always'] + f['picked'] + table > room(shared) else z
+    return z if z['off'] + table <= room(memory['gb']) else None
 
 
 def lay(m, f, card, memory, d):
@@ -91,6 +93,56 @@ def seconds(m, f, z, card, memory, d):
         return law['read'] * (f['always'] + f['picked'] * f['share']) / card['gb_s'] + own + max(0, 1 - law['hits'] * z['kept']) * f['picked'] * f['share'] / law['bus']
     off = m['layers'] * min(1, z['off'] / (f['picked'] or f['always'])) if card.get('gb') else 0
     return law['read'] * z['t'] + own + off * (m.get('turn') or law['turn']) * thick(m, f) / 1e3 / cores(memory, d)
+
+
+# how much a measured speed on another card or of another model pulls a forecast: the same model on this card, another model on this card, the same model on another card (half as much for one of
+# another maker, and less the more the two differ in memory speed and in what they spend beside reading); doubt weighs against them all, and none pulls further than most (a logarithm, 1.28 times).
+# Set 2026-12-27 by leaving each measured speed out once: of several hundred such weights the ones with which no card lost a speed that was inside 1.5 times
+PULL = {'same': 2, 'card': .5, 'model': .5, 'doubt': .5, 'most': .25}
+
+
+def same(card):
+    """one name for one card, in whatever size it was sold"""
+    return fits.word(card.get('of') or card['name'])
+
+
+def pull(known, card, name, d):
+    """how many times what was worked out a speed should be, by what measured ones near it were -> 1.0 where none is near. known: [{'card', 'model', 'times', 'aside', 'gb_s', 'maker'}]"""
+    if not card.get('gb'):
+        return 1
+    me, own, votes = same(card), aside(card, d), [(PULL['doubt'], 0)]
+    for k in known:
+        far = abs(math.log(k['aside'] / own)) + abs(math.log(k['gb_s'] / card['gb_s']))
+        w = PULL['same' if k['model'] == name else 'card'] if k['card'] == me else PULL['model'] * math.exp(-far) * (1 if k['maker'] == card.get('maker') else .5) if k['model'] == name else 0
+        votes.append((w, max(-PULL['most'], min(PULL['most'], math.log(k['times'])))))
+    return math.exp(sum(w * x for w, x in votes) / sum(w for w, _ in votes))
+
+
+def played(d):
+    """the measured speeds that go with the list (models.json, played), each with how many times what is worked out for it it was"""
+    if '_played' not in d:
+        cards, files_, d['_played'] = {fits.word(n): c for c in reversed(fits.catalogue()) for n in (c['name'], c['of'])}, on_list(d), []
+        for name, gb_s, i, value, *said in d.get('played', []):
+            (m, f), c = files_[i], dict(cards[fits.word(name)], gb_s=gb_s)
+            t = seconds(m, f, {'t': (f['always'] + f['picked'] * f['share']) / gb_s, 'off': 0}, c, {}, d)
+            d['_played'].append({'card': same(c), 'model': m['name'], 'times': value * t, 'aside': aside(c, d), 'gb_s': gb_s, 'maker': c['maker'], 'file': i, 'value': value, 'said': said[0] if said else '', 'gb': said[1] if said[1:] else None})
+    return d['_played']
+
+
+def seen(f, z, card, d):
+    """the measured speed of this very file on this very card, whole on it and started by the line printed here; None where there is none. It goes before anything worked out"""
+    return next((k for k in played(d) if k['said'] and k['file'] == f['id'] and k['card'] == same(card) and abs(k['gb_s'] / card['gb_s'] - 1) < .05 and k['gb'] in (None, card.get('shared') or card['gb'])), None) if card.get('gb') and not z['off'] else None
+
+
+def reckoned(m, f, z, card, memory, d):
+    """seconds for one word, worked out and then pulled by the measured speeds near it: those were of files whole on a card, so where the processor or the bus does a part they say nothing
+    (tried 2026-12-27: it cost one card a speed that had been inside 1.5 times)"""
+    if z['off'] or not card.get('gb'):
+        return seconds(m, f, z, card, memory, d)
+    known, k = d.setdefault('_pulled', {}), (card['name'], card['gb_s'], m.get('name'))
+    if k not in known:
+        known[k] = pull(played(d), card, m.get('name'), d)
+    return seconds(m, f, z, card, memory, d) / known[k]
 
 
 def thick(m, f):
@@ -155,7 +207,7 @@ def counts(a, r, card, memory, d):
         return no('%.2g GB of its file lay in main memory, and how that goes is known only for the files of the list' % z['off'])
     if z['t'] and r['value'] * z['t'] > fits.MOST:
         return no('it is %.2g times what the memory of the %s can hand over for such a file. Most likely it ran on another card; else with drafts, or the file is not this one' % (r['value'] * z['t'], card['name'] if card.get('gb') else 'processor'), 'card="THE CARD IT RAN ON"')
-    times = r['value'] * seconds(m or {'layers': 0}, f, z, card, memory, d)
+    times = r['value'] * reckoned(m or {'layers': 0}, f, z, card, memory, d)
     if i not in files and not 1 / STRAY < times < STRAY:
         return no('it wrote %.2g times what a file of this size should here. %s' % (times, 'A mixture of experts reads only a part of its file for a word: say how much' if times > 1 else 'A part of it may have lain in main memory'), 'reads=GB_FOR_ONE_WORD' if times > 1 else '')
     return (m or {}).get('name') or 'a file of %g GB' % r['gb'], times, '', ''
@@ -187,7 +239,7 @@ def learned(a, card, memory, d):
             c = dict(card, used=q['run'].get('taken') or 0)
             z = lay(m, f, c, memory, d)
             if z and not q['run'].get('drafts'):
-                off.setdefault(m['name'], []).append(q['run']['value'] * seconds(m, f, z, c, memory, d))
+                off.setdefault(m['name'], []).append(q['run']['value'] * reckoned(m, f, z, c, memory, d))
     return runs, {k: statistics.geometric_mean(v) for k, v in off.items()}
 
 
@@ -200,7 +252,7 @@ def listed(text):
 
 
 def files(a, m, card, memory, d=None, know=None):
-    """every file of a model of the list that fits here, with its speed: measured in this atlas, else worked out and leaning on its runs"""
+    """every file of a model of the list that fits here, with its speed: measured in this atlas, else measured by somebody on the same card (seen), else worked out and leaning on this atlas's runs"""
     d = d or shelf()
     runs, times = know or learned(a, card, memory, d)
     lean, out = math.exp(sum(math.log(x) for x in times.values()) / (len(times) + 1)), []
@@ -208,16 +260,26 @@ def files(a, m, card, memory, d=None, know=None):
         z = lay(m, f, card, memory, d)
         if z:
             most = 1 / z['t'] if z['t'] else math.inf   # never more than the memories can hand over
-            v, run, far = min(most, times.get(m['name'], lean) / seconds(m, f, z, card, memory, d)), runs.get(f['id']), far_off(d, kind(m, z), card)
-            out.append({'model': m, 'file': f, 'z': z, **({'tokens': d['tokens'], 'chats': d['chats']} if d.get('tokens') else {}), 'value': run['value'] if run else v, 'run': run, **({} if run else {'low': v * slack(m, f, z, card, memory, d) / far, 'high': min(most, v * far)})})
+            v, run, far = min(most, times.get(m['name'], lean) / reckoned(m, f, z, card, memory, d)), runs.get(f['id']), far_off(d, kind(m, z), card)
+            by = None if run or m['name'] in times else seen(f, z, card, d)   # a run of one's own on this card goes before what others had on theirs
+            if by:
+                v, far = by['value'], d['reach']['again']['most']
+            out.append({'model': m, 'file': f, 'z': z, **({'tokens': d['tokens'], 'chats': d['chats']} if d.get('tokens') else {}), 'value': run['value'] if run else v, 'run': run, **({'seen': by['said']} if by else {}), **({} if run else {'low': v * slack(m, f, z, card, memory, d) / far, 'high': min(most, v * far)})})
     return out
 
 
 def far_off(d, k, card):
     """how many times off a worked out speed may be: 8 of 10 of its kind were nearer, and 8 of 10 on the cards of this maker. Where our speeds for a maker
-    held too seldom, the range reaches as far as they missed, until they hold again"""
-    g = d['reach']['makers'].get(card.get('maker')) if card.get('gb') else None
-    return max(d['reach'][k]['most'], *((g['most'], g.get('missed', 1) if seldom(g) else 1) if g else (1,)))
+    held too seldom, the range reaches as far as they missed, until they hold again. A card known only by another engine or kind of file (stands_on) may be off by that too"""
+    g, by = d['reach']['makers'].get(card.get('maker')) if card.get('gb') else None, stands_on(card.get('name'))
+    most = max(d['reach'][k]['most'], *((g['most'], g.get('missed', 1) if seldom(g) else 1) if g else (1,)))
+    return math.exp(math.hypot(math.log(most), math.log(d['reach']['files' if by == 'Q4_0' else 'engines']['most']))) if by else most
+
+
+@functools.lru_cache(1024)
+def stands_on(name):
+    """with what the public speed of a card was measured, where that is not what the printed line runs: another engine, or a kind of file (Q4_0) nobody is offered; None where it is the line's own"""
+    return next((c['other'] for c in fits.catalogue() if c.get('other') and fits.word(name or '') in (fits.word(c['name']), fits.word(c['of']))), None)
 
 
 def seldom(g):
@@ -258,7 +320,7 @@ def by_size(gb, card, memory, d=None):
     z = place(file, card, memory, .5)
     if not z or z['off'] and card.get('gb'):
         return None
-    v = 1 / seconds({'layers': 0}, file, z, card, memory, d)
+    v = 1 / reckoned({'layers': 0}, file, z, card, memory, d)
     return {'value': v, 'low': v / far['most'], 'high': min(1 / z['t'], v * far['most']), 'far': far}
 
 
@@ -294,19 +356,20 @@ def pick(a, card, memory, n=3, d=None):
 
 def line(p, memory):
     """the line that fetches the file and starts it. The rest llama-server does by itself: what does not fit on the card goes to main memory (--fit), a
-    word table is never put on the card, a huge one stays on the disk (--lazy-mode). Two things must be said: the part that sees pictures would take room
+    word table is never put on the card, a huge one would stay on the disk, so it is told to load it (LOADED). Two more things must be said: the part that sees pictures would take room
     on the card unasked, and a file that just fits is cut in two to leave 1 GB of the card free. Played 2026-12-25 with 12.4 GB free: the first line wrote
     19 tok/s without --fit-target 256 and 55 with it. And llama-server starts a thread for each core of the computer, also where it may use fewer: 2026-12-26 it wrote
     20 tok/s so and 47 with -t 8 on the 8 it had. It also keeps room for four chats: 2026-12-26 that left 191 MB of a card for the busy experts and 5 tok/s, -np 1 453 MB and 10. --prompt-hints off: since 2026-12-22 (llama.cpp #33394) it otherwise writes a sentence of its own into the last question when a
     program sends tools and forbids or names them"""
     many = p.get('chats') or 1   # -c is shared out among the chats
-    return 'llama-server -hf %s:%s -c %d --prompt-hints off%s%s%s' % (p['model']['repo'], p['file']['name'], (p.get('tokens') or TOKENS) * many, ' -np %d' % many, ' --no-mmproj' if p['model'].get('pictures') else '', ' --fit-target 256' if p['z'].get('close') else '') + (' --moe-cache-fit' if p['z'].get('cache') else '') + (' -t %d' % memory['threads'] if memory.get('threads') and p['z']['off'] else '')
+    return 'llama-server -hf %s:%s -c %d --prompt-hints off%s%s%s' % (p['model']['repo'], p['file']['name'], (p.get('tokens') or TOKENS) * many, ' -np %d' % many, ' --no-mmproj' if p['model'].get('pictures') else '', (LOADED if (p['file'].get('table') or 0) > HUGE else '') + (' --fit-target 256' if p['z'].get('close') else '')) + (' --moe-cache-fit' if p['z'].get('cache') else '') + (' -t %d' % memory['threads'] if memory.get('threads') and p['z']['off'] else '')
 
 
 def words(rows, memory):
     """what the lines of these answers say, once"""
     return [x for x in ('"measured by you" holds for the line you ran; the one printed here is ours, and another one may give another speed.' if any(p['run'] for p in rows) else '',
-                        'What is only looked up, a table of words, is read from the disk while it writes: keep the file on a fast one.' if any((p['file'].get('table') or 0) > HUGE for p in rows) else '',
+                        '"Measured on such a card" is what somebody\'s computer wrote with this file and this line. The range beside it is as wide as one line differed from itself at another time.' if any(p.get('seen') for p in rows) else '',
+                        TABLE if any((p['file'].get('table') or 0) > HUGE for p in rows) else '',
                         '--no-mmproj leaves the part out that sees pictures; it would take room on the card.' if any(p['model'].get('pictures') for p in rows) else '',
                         '--fit-target 256 lets a file that just fits fill the card: without it a part went to main memory and one card wrote 19 tok/s, not 55. Other programs that use the card can do the same.' if any(p['z'].get('close') for p in rows) else '',
                         MOE if any(p['z'].get('cache') for p in rows) else '',
@@ -324,7 +387,7 @@ def thinkers(models):
 def lies(p, card):
     """how large a file is and where it lies, in words"""
     f, off, table = p['file'], p['z']['off'], p['file'].get('table')
-    where = [x for x in ('%.2g GB of it in main memory' % off if off and card.get('gb') else '', '%.2g GB of it a word table that %s' % (table, 'stays on the disk' if table > HUGE else 'needs no room on the card') if table else '') if x]
+    where = [x for x in ('%.2g GB of it in main memory' % off if off and card.get('gb') else '', '%.2g GB of it a word table that sits in main memory' % table if table else '') if x]
     return '%.3g GB to fetch%s%s' % (f['always'] + f['picked'] + (table or 0), ''.join(', ' + x for x in where), '; a close fit' if p['z'].get('close') and not off else '') + ('; thinks before it answers' if p['model'].get('thinks') else '')
 
 
@@ -342,11 +405,13 @@ def sure(d, rows, memory, card=None):
     """how far off a worked out speed is, said plainly"""
     r, parts = d['reach'], []
     for k, words in (('whole', 'on the card alone'), ('guess', 'for a model no measured speed is known of'), ('beside', 'with a part in main memory (a processor of %d cores)' % cores(memory, d)), ('cached', 'with --moe-cache-fit')):
-        if any(not p['run'] and kind(p['model'], p['z']) == k for p in rows):
+        if any(not p['run'] and not p.get('seen') and kind(p['model'], p['z']) == k for p in rows):
             parts.append('%s off by %.2g times at the middle, %s inside %.2g times (%d checked%s)' % (words, r[k]['middle'], '8 of 10' if r[k]['n'] > 4 else 'all', r[k]['most'], r[k]['n'], ', on one card' if k == 'cached' else ''))
     old = next((c['old'] for c in fits.catalogue() if card and c.get('old') and fits.word(c['name']) == fits.word(card['name'])), None)
+    by = stands_on(card['name']) if card and card.get('gb') else None
+    other = ' The public speed of the %s was measured with %s, not with what this line runs; the two were up to %.2g times apart on other cards, so the range is wider.' % (card['name'], 'Q4_0 files' if by == 'Q4_0' else 'another engine, ' + by, d['reach']['files' if by == 'Q4_0' else 'engines']['most']) if by else ''
     whose = maker_said(d, card.get('maker')) if card and card.get('gb') and parts else ''
-    return 'Worked out speeds, held against measured ones: ' + '; '.join(parts) + '.' + (' The public speed of the %s they start from is of %s: programs have become quicker since, on one card 1.2 times in five months.' % (card['name'], old) if old else '') + (' ' + whose if whose else '') + (''.join(' ' + x for x in (beside_said(d), '' if memory.get('cores') else between(d)) if x) if card and card.get('gb') and any(not p['run'] and kind(p['model'], p['z']) == 'beside' for p in rows) else '') if parts else ''
+    return 'Worked out speeds, held against measured ones: ' + '; '.join(parts) + '.' + (' The public speed of the %s they start from is of %s: programs have become quicker since, on one card 1.2 times in five months.' % (card['name'], old) if old else '') + other + (' ' + whose if whose else '') + (''.join(' ' + x for x in (beside_said(d), '' if memory.get('cores') else between(d)) if x) if card and card.get('gb') and any(not p['run'] and kind(p['model'], p['z']) == 'beside' for p in rows) else '') if parts else ''
 
 
 def leaned(a, card, memory, d):
@@ -381,7 +446,7 @@ def ran(r):
 
 
 def speed(p):
-    return '%.3g tok/s, measured by you%s' % (p['value'], ', with drafts' if p['run'].get('drafts') else '') if p['run'] else 'about %s tok/s, worked out, likely %s to %s' % tuple(round2(p[k]) for k in ('value', 'low', 'high'))
+    return '%.3g tok/s, measured by you%s' % (p['value'], ', with drafts' if p['run'].get('drafts') else '') if p['run'] else '%.3g tok/s, measured on such a card by %s; here likely %s to %s' % (p['value'], p['seen'], round2(p['low']), round2(p['high'])) if p.get('seen') else 'about %s tok/s, worked out, likely %s to %s' % tuple(round2(p[k]) for k in ('value', 'low', 'high'))
 
 
 def answer(a, card, memory, n=3, d=None):
@@ -401,7 +466,8 @@ def answer(a, card, memory, n=3, d=None):
 def bare_speed(p, card, memory, d):
     """what is said of the same file where nothing was measured"""
     z = lay(p['model'], p['file'], card, memory, d)
-    v = 1 / seconds(p['model'], p['file'], z, card, memory, d)
+    by = seen(p['file'], z, card, d)
+    v = by['value'] if by else 1 / reckoned(p['model'], p['file'], z, card, memory, d)
     return min(v, 1 / z['t']) if z['t'] else v
 
 
@@ -555,7 +621,7 @@ def corrected(a, card, memory, d):
     """the list after a run: what is measured now, and from where to where each other forecast went"""
     rows, _, shifts = answer(a, card, memory, 3, d)
     was = {x: v for x, v, _ in shifts}
-    return [(x, ('%.3g tok/s, measured by you' % p['value'] + (' (%s was said)' % was[x] if x in was else '')) if p['run'] else 'about %s tok/s%s' % (round2(p['value']), ' (%s before your runs)' % was[x] if x in was else '')) for p in rows for x in [p['model']['name']]]
+    return [(x, ('%.3g tok/s, measured by you' % p['value'] + (' (%s was said)' % was[x] if x in was else '')) if p['run'] else '%s%s tok/s%s' % ('' if p.get('seen') else 'about ', '%.3g' % p['value'] if p.get('seen') else round2(p['value']), ' (%s before your runs)' % was[x] if x in was else '')) for p in rows for x in [p['model']['name']]]
 
 
 def table(a, m, card, memory, whose='', d=None):
@@ -633,7 +699,7 @@ def every(a):
     d, ours = shelf(), [c for c in fits.cards(a) if c.get('ours') and c.get('gb_s')]
     known = {fits.word(x) for c in ours for x in [c['name']] + [q['name'] for q in fits.called(None, c['name'])]}
     index, rows, out = {f['id']: i for i, (_, f) in enumerate(on_list(d).values())}, [], []
-    told = lambda ps: [[index[p['file']['id']], float(('%.3g' if p['run'] else '%.2g') % p['value']), *([0, 0] if p['run'] else [float('%.2g' % p['low']), float('%.2g' % p['high'])]), round(p['z']['off'], 1), int(bool(p['z'].get('close'))), int(bool(p['run'])), int(bool(p['z'].get('cache')))] for p in ps]
+    told = lambda ps: [[index[p['file']['id']], float(('%.3g' if p['run'] or p.get('seen') else '%.2g') % p['value']), *([0, 0] if p['run'] else [float('%.2g' % p['low']), float('%.2g' % p['high'])]), round(p['z']['off'], 1), int(bool(p['z'].get('close'))), int(bool(p['run'])), int(bool(p['z'].get('cache')))] + [p['seen'] for _ in (1,) if 'seen' in p] for p in ps]
     def at(x):
         if x not in rows:
             rows.append(x)
@@ -649,7 +715,7 @@ def every(a):
             every_.append(got if any(x != got[0] for x in got) else got[:1])
         out.append([c['kind'], c['name'], c.get('shared') or c['gb'], c.get('maker') or '', every_, int(mine_ is not None)])
     return {'memory': GB, 'taken': TAKEN, 'cores': CORES, 'between': between(d), 'cards': out, 'rows': rows, 'tokens': TOKENS, 'engine': d['engine'], 'fetch': {m: [fetch({'maker': m, 'gb': 1}, 'Linux', 'x64'), fetch({'maker': m, 'gb': 1}, 'Windows', 'x64')] if m != 'apple' else [fetch({'maker': m}, 'Darwin')] for m in ('nvidia', 'amd', 'intel', 'apple')},
-            'thinks': {m['name']: x for m in d['models'] for x in thinkers([m])}, 'checked': d['reach']['cached']['n'], 'none': [fetch(NONE, s, 'x64') for s in ('Linux', 'Windows')], 'sure': {m: [far_off(d, k, {'gb': 1, 'maker': m}) for k in ('whole', 'beside', 'cached')] for m in ('', *engine.MAKERS)}, 'wrong': {m: maker_said(d, m) for m in engine.MAKERS if maker_said(d, m)}, 'right': {m: held_said(d, m) for m in engine.MAKERS if held_said(d, m)}, 'beside': beside_said(d), 'reads': fits.SLOW, 'hints': HINTS, 'one': ONE, 'moe': MOE, 'changes': changes(a),
+            'thinks': {m['name']: x for m in d['models'] for x in thinkers([m])}, 'checked': d['reach']['cached']['n'], 'none': [fetch(NONE, s, 'x64') for s in ('Linux', 'Windows')], 'sure': {m: [far_off(d, k, {'gb': 1, 'maker': m}) for k in ('whole', 'beside', 'cached')] for m in ('', *engine.MAKERS)}, 'wrong': {m: maker_said(d, m) for m in engine.MAKERS if maker_said(d, m)}, 'right': {m: held_said(d, m) for m in engine.MAKERS if held_said(d, m)}, 'beside': beside_said(d), 'reads': fits.SLOW, 'hints': HINTS, 'table': TABLE, 'loaded': HUGE, 'one': ONE, 'moe': MOE, 'changes': changes(a),
             'files': [[m['name'], m['repo'], f['name'], f['id'], round(f['always'] + f['picked'], 1), int(bool(m.get('pictures'))), m['licence'], round(f.get('table') or 0, 1), line({'model': m, 'file': f, 'z': {'off': 0}}, {}), int(bool(m.get('thinks')))] for m, f in on_list(d).values()]}
 
 
@@ -662,5 +728,5 @@ def shown(a):
     d = shelf()
     rows, lead, shifts = answer(a, card, memory, 3, d)
     return {'kind': card['kind'], 'here': about(card, memory), 'moved': moved(shifts, sum(a.ours(r) for r in a.rows['runs'].values()) == 1), 'engine': d['engine'], 'changes': changes(a, lying([lead] if lead else []), (card.get('gb') or 0) - (card.get('used') or card.get('taken') or 0))[:3], 'words': words(rows, memory) + [x for x in (chosen(d), lead and small(a, lead, card, memory), sure(d, rows, memory, card)) if x], 'rows': [
-        {k: v for k, v in {'name': p['model']['name'], 'file': p['file']['name'], 'id': p['file']['id'], 'size': lies(p, card), 'licence': p['model']['licence'], 'url': 'https://huggingface.co/' + p['model']['repo'], 'value': float(('%.3g' if p['run'] else '%.2g') % p['value']),
+        {k: v for k, v in {'name': p['model']['name'], 'file': p['file']['name'], 'id': p['file']['id'], 'size': lies(p, card), 'licence': p['model']['licence'], 'url': 'https://huggingface.co/' + p['model']['repo'], 'value': float(('%.3g' if p['run'] or p.get('seen') else '%.2g') % p['value']), 'seen': p.get('seen'),
                            'run': p['run'] and 1, 'drafts': p['run'] and p['run'].get('drafts'), 'low': p.get('low') and float('%.2g' % p['low']), 'high': p.get('high') and float('%.2g' % p['high']), 'lead': int(p is lead or p['file']['id'] == lead['file']['id']), 'line': SAY + 'run ' + p['file']['id'], 'hand': line(p, memory)}.items() if v} for p in rows]}

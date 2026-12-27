@@ -245,17 +245,28 @@ runpy.run_module('hillclimb', run_name='__main__', alter_sys=False)'''
         said = first.every(a)
         self.assertEqual({c[0] for c in said['cards']}, {c['kind'] for c in fits.catalogue()} | {'none'})
         self.assertTrue(all(c[4] and said['rows'][i] for c in said['cards'] for held in c[4] for cell in held for i in cell), 'every card has an answer')
+        # 2026-12-27: beside 32 GB of memory stood "12 GB of it a word table that stays on the disk", and the line left it there: what is named here lies in memory, all of it
+        tables = {i for i, x in enumerate(said['files']) if x[7] > first.HUGE}
+        self.assertTrue(tables and all(('--lazy-mode off --load-mode none' in x[8]) == (i in tables) for i, x in enumerate(said['files'])))
+        both = {c['kind'] for c in fits.catalogue() if c.get('shared')}   # card and processor use the same memory
+        for c in said['cards']:
+            for held in c[4]:
+                for gb, cell in zip([c[2]] if c[0] in both else first.GB, held):
+                    for i, _, _, _, off, *_ in [r for n in cell for r in said['rows'][n] if r[0] in tables]:
+                        on = said['files'][i][4] if c[0] in both else off
+                        self.assertLessEqual(on + said['files'][i][7], gb * fits.GIB - 6.9, (c[1], gb, said['files'][i][3]))
         ti = next(c for c in said['cards'] if c[1] == 'GTX 1080 Ti')   # 7 GB of it in other hands: the processor works on a part, and how many of its cores rest is asked
         cell, card = ti[4][first.TAKEN.index(7)][first.GB.index(32)], next(c for c in fits.catalogue() if c['name'] == 'GTX 1080 Ti')
         for i, more in zip(cell, [{}] + [{'cores': n} for n in first.CORES], strict=True):
             want = first.pick(None, dict(card, used=7), dict({'gb': 32, 'gb_s': fits.SLOW}, **more), 3)[:3]
             self.assertEqual([(x[1], x[2], x[3]) for x in said['rows'][i]], [tuple(float('%.2g' % p[k]) for k in ('value', 'low', 'high')) for p in want], more)
-        for kind in ('rtx-4060', 'rtx-3060', 'rtx-5090', 'rx-7900-xtx', 'arc-b580', 'apple-m4-24-gb', 'none'):
+        for kind in ('rtx-4060', 'rtx-3060', 'rtx-5090', 'rx-7900-xtx', 'tesla-t4', 'arc-b580', 'apple-m4-24-gb', 'none'):
             card = first.NONE if kind == 'none' else next(c for c in fits.catalogue() if c['kind'] == kind)
             got, want = self.whole(html, kind), first.pick(None if card.get('gb') else a, card, {'gb': card.get('shared') or 32, 'gb_s': fits.SLOW})
             self.assertEqual([html_.unescape(re.sub('<[^>]+>', '', x)) for x in re.findall(r'<code class="line">(<span>llama-server.+?)</code>', got)], [first.line(p, {}) for p in want], kind)
-            self.assertEqual([float(x) for x in re.findall(r'<span class="n top">~([\d.]+)', got)], [float('%.2g' % p['value']) for p in want], kind)
-            self.assertEqual([(float(x), float(y)) for x, y in re.findall(r'<span class="n sub">([\d.]+) to ([\d.]+)', got)], [(float('%.2g' % p['low']), float('%.2g' % p['high'])) for p in want], kind)
+            self.assertEqual([float(x) for x in re.findall(r'<span class="n top">~([\d.]+)', got)], [float('%.2g' % p['value']) for p in want if not p.get('seen')], kind)
+            self.assertEqual([float(x) for x in re.findall(r'<span class="n top">([\d.]+)', got)], [float('%.3g' % p['value']) for p in want if p.get('seen')], 'measured, so without the sign for about')
+            self.assertEqual([(float(x), float(y)) for x, y in re.findall(r'<span class="n sub">(?:measured<br>)?([\d.]+) to ([\d.]+)', got)], [(float('%.2g' % p['low']), float('%.2g' % p['high'])) for p in want], kind)
             # 2026-12-27: "about 1 GB of the card stays free" was public beside a line that fills it, and nobody saw that 2 GB in other hands take 120 to 34
             close = [p['z']['close'] for p in want]
             self.assertEqual(['It fills the card' in got, 'A line with --fit-target 256 fills' in got, 'It leaves about 1 GB' in got], [all(close), any(close) and not all(close), bool(card.get('gb')) and not any(close)], kind)
@@ -263,6 +274,25 @@ runpy.run_module('hillclimb', run_name='__main__', alter_sys=False)'''
             if card.get('gb') and not card.get('shared') and card['gb'] > 5:
                 less = first.pick(None, dict(card, used=2), {'gb': 32, 'gb_s': fits.SLOW})[0]['value']
                 self.assertEqual(re.findall(r'With 2 GB held .*?writes ~([\d.]+) tok/s, not ~([\d.]*\d)', got), [('%.3g' % float('%.2g' % less), '%.3g' % float('%.2g' % want[0]['value']))] if float('%.2g' % want[0]['value']) >= 1.2 * float('%.2g' % less) else [], kind)
+
+    def test_a_speed_measured_on_this_card_goes_before_one_worked_out(self):
+        # 2026-12-27: Gemma-4-E4B wrote 57.5 on an old card, the run was in the record, and the next version still said about 21 for the same file on the same card
+        d, n = first.shelf(), 0
+        for name, gb_s, i, value, *said in d['played']:
+            m, _ = first.on_list(d)[i]
+            for card in [c for c in fits.catalogue() if name in (c['name'], c['of']) and abs(c['gb_s'] / gb_s - 1) < .05]:
+                p = next((p for p in first.files(None, m, card, {'gb': 64, 'gb_s': fits.SLOW}, d) if p['file']['id'] == i), None)
+                if said and p and not p['z']['off'] and said[1:] in ([], [card.get('shared')]):
+                    n += 1
+                    self.assertEqual((p['value'], p.get('seen')), (value, said[0]), (card['name'], i))
+                    self.assertTrue(p['low'] < value < p['high'] < 1.6 * p['low'], (card['name'], i))
+                elif p:
+                    self.assertNotIn('seen', p, 'another program, another size of the card, or a part in main memory: not what was measured')
+        self.assertGreater(n, 30)
+        self.cli('init', self.at)   # and one's own run goes before what others had
+        self.assertIn('Gemma-4-26B-A4B, UD-Q3_K_XL: 44.9 tok/s, measured on such a card by us', self.cli('pick', '--card', 'Tesla T4', '--memory', '32'))
+        self.cli('add', '40', 'tok/s', '--job', 'one chat', '--file', 'gemma-4-26b-a4b-ud-q3-k-xl', '--card', 'Tesla T4', '--proof', 'my log')
+        self.assertIn('Gemma-4-26B-A4B, UD-Q3_K_XL: 40 tok/s, measured by you', self.cli('pick', '--card', 'Tesla T4', '--memory', '32'))
 
     def test_a_model_larger_than_the_card_is_not_left_to_the_processor(self):
         # 2026-12-26, a stranger on a GTX 1080 Ti: 12 tok/s were promised and 5.2 came; with --moe-cache-fit the same file wrote 10 and more
@@ -287,7 +317,7 @@ runpy.run_module('hillclimb', run_name='__main__', alter_sys=False)'''
         said = cmd('start', '--card', 'RTX 4070', '--memory', '32')
         self.assertIn('12 GB read at 504 GB/s', said)
         self.assertEqual(said.count(' -m hillclimb run '), 3)
-        self.assertIn('UD-IQ2_XXS -c 16384 --prompt-hints off -np 1 --no-mmproj --fit-target 256\n', cmd('pick', '--why'), 'the line that was played: without its last word it wrote a third, and with room for four chats another one half')
+        self.assertIn('UD-IQ2_XXS -c 16384 --prompt-hints off -np 1 --no-mmproj --lazy-mode off --load-mode none --fit-target 256\n', cmd('pick', '--why'), 'the line that was played: without its last word it wrote a third, and with room for four chats another one half')
         self.assertIn('pick --why', said, 'the long words stand behind one more word')
         self.assertIn('8 of 10 inside', cmd('pick', '--why'))
         a = record.open_atlas('my-record')
@@ -458,6 +488,15 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_
         self.assertEqual(os.listdir('my-record/logs'), [x for x in os.listdir('my-record/logs') if x.endswith('.log')], 'nothing is left running')
         self.assertIn('13.3 tok/s', cmd(*shlex.split(re.search(r'hillclimb (add .*)', r.stdout).group(1))).stdout)
         self.assertIn('13.3 tok/s, measured by you', cmd('pick').stdout)
+        n = re.search(r'hillclimb run (\S+)', said).group(1)
+        os.rename('my-record', 'before')   # the line as the public page gives it, with nothing started here
+        os.rename('before/atlas.json', 'before/was.json')
+        r = cmd('run', n, '--card', 'GTX 1080 Ti', '--memory', '32')
+        self.assertIn('Your record is new, in %s' % os.path.realpath('my-record'), r.stdout, r.stderr)
+        self.assertIn('It wrote 13.3 tok/s', r.stdout)
+        self.assertEqual(cmd(*shlex.split(re.search(r'hillclimb (add .*)', r.stdout).group(1))).returncode, 0)
+        r = cmd('run', n, '--card', 'a card of nobody')
+        self.assertIn('no card is called', r.stderr)
 
     def test_one_command_brings_the_right_llama_cpp(self):
         # the names of the files of release b13723; each command was run on 2026-12-26: Linux and Mac to the version it ends with, Windows in PowerShell 7 up to there
