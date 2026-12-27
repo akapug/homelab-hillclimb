@@ -541,6 +541,7 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_
         self.cli('page')
         self.assertEqual(json.loads(re.search(r'<script id="data" type="application/json">(.*?)</script>', read(os.path.join(self.at, 'hillclimb.html')), re.S).group(1))['forecasts']['lately']['inside'], 1)
 
+    @mock.patch('hillclimb.__main__.main_memory', lambda: 64)   # whatever the computer under the test has: on one with 16 GB the file does not fit
     def test_a_run_on_a_card_nobody_named_is_not_said_to_correct_anything(self):
         # the second of them: his run, 3.15 times what the processor's memory can hand over, was answered with "Set right by it", and nothing had changed
         self.cli('init', self.at)
@@ -762,10 +763,56 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_
             said = self.cli('check', rc=1)
             self.assertIn('limit of words on a phone: 151, limit 150', said)
             self.assertNotIn('limit of screens', said)
+            got = {'words': 9, 'screens': 0.2, 'picture': 'x', 'broke': 'TypeError: x is not a function'}   # a page that draws nothing keeps every limit
+            self.assertIn('breaks in the browser: TypeError', self.cli('check', rc=1))
             look.look = lambda folder: {'why': 'no node here'}
             self.assertIn('not looked at, no node', self.cli('check'))
         finally:
             look.look = old
+
+    def test_a_climb_of_any_number_is_worked_out_and_never_leaves_the_house(self):
+        self.stranger()
+        self.assertIn('no climb is named bad', self.cli('add', 'bad', '3', rc=2))
+        self.cli('climb', 'bad', '--says', 'Secret bad changes', '--unit', 'of 100', '--better', 'less', '--goal', '5:half', '--goal', '8:nine of ten', '--days', '2', '--stale', '2', '--who', 'me')
+        self.assertEqual(json.loads(self.cli('climbs', '--json'))[0]['state'], 'no number')
+        self.assertIn('2 numbers', self.cli('add', 'bad', '3', rc=2))
+        noon = datetime.datetime.now().replace(hour=12, minute=0, second=0, microsecond=0).astimezone()
+        at = lambda days: (noon - datetime.timedelta(days=days)).isoformat()
+        self.cli('add', 'bad', '4', '7', '--at', at(2), '--did', 'they ask first')   # written before an older one: order is by time
+        self.cli('add', 'bad', '15', '30', '--at', at(3))
+        self.cli('add', 'bad', '3', '20', '--at', at(1.2))   # the best first number, beside a bad second one
+        self.cli('add', 'bad', '4', '9', '--at', at(1))
+        got = lambda: json.loads(self.cli('climbs', '--json'))[0]
+        e = got()
+        self.assertEqual((e['start']['value'], e['now']['value'], e['days_met'], e['state']), (15, 4, 0, 'climbing'), 'yesterday nine of ten were over their goal')
+        self.cli('add', 'bad', '4', '8', '--at', at(1))   # the same moment again: corrected, and both lines stay in the file
+        e = got()
+        self.assertEqual((e['days_met'], e['state'], e['last']['before'], e['last']['after'], [g['best']['value'] for g in e['goals']]), (2, 'goal', 15, 4, [4, 7]), 'the best is one moment, the one that met most goals')
+        self.assertIn('NO NEW NUMBER', self.cli('climbs'))
+        self.cli('add', 'bad', '1', '1', '--at', at(1)), self.cli('add', 'bad', 'none', '--at', at(1))
+        self.assertEqual(got()['now']['value'], 3, 'a number taken back is gone')
+        self.cli('act', 'bad', 'Read the table', '--who', 'me')
+        with mock.patch.dict(os.environ, HILLCLIMB_CLIMBS=os.path.join(self.at, 'climbs')):   # a timer has no record at hand
+            self.cli('act', 'bad', 'Read the table', '--who', 'me', atlas=self.d)
+        self.assertEqual(got()['next']['plain'], 'Read the table')
+        with open(os.path.join(self.at, 'climbs', 'climbs.json'), encoding='utf-8') as f:
+            self.assertEqual(json.load(f), [got()], 'what a page reads is what the program says')
+        with open(os.path.join(self.at, 'atlas.json'), encoding='utf-8') as f:
+            meta = json.load(f)
+        os.rename(os.path.join(self.at, 'climbs'), os.path.join(self.d, 'secret-place'))
+        with open(os.path.join(self.at, 'atlas.json'), 'w', encoding='utf-8') as f:
+            json.dump(dict(meta, climbs='../secret-place'), f)
+        self.assertEqual(got()['id'], 'bad')
+        self.cli('page'), self.cli('export', os.path.join(self.d, 'out'))
+        other = self.stranger('attic', 900)
+        self.cli('merge', self.at, atlas=other)
+        for top in (os.path.join(self.d, 'out'), other, self.at):
+            for folder, _, files in os.walk(top):
+                for name in files:
+                    if (top, name) != (self.at, 'atlas.json'):
+                        with open(os.path.join(folder, name), 'rb') as f:
+                            text = f.read().lower()
+                        self.assertFalse(b'secret' in text or b'they ask first' in text, '%s carries a climb' % name)
 
     def test_two_atlases_stand_side_by_side(self):
         self.stranger()

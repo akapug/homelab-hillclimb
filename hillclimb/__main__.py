@@ -16,7 +16,7 @@ import time
 import webbrowser
 from xml.etree import ElementTree
 
-from . import agents, engine, first, fits, look, page, play, record
+from . import agents, climbs, engine, first, fits, look, page, play, record
 
 ABOUT = """Homelab Hillclimb. The loop: record what you measured, predict before you run, ask what to try next, close with the reason.
 
@@ -51,6 +51,10 @@ ABOUT = """Homelab Hillclimb. The loop: record what you measured, predict before
                                    what somebody holds for this week stands first in next
   plain ID LINE                    give an older change its plain line: what changed and what it gave, 15 words at most
   init DIR [--name N]              start an empty record; every answer then says what to write next
+  climb NAME --says "Plain name" --unit U --better more|less --goal N        any number you want better, a card or not; two goals: --goal 3:"half of
+                                   them" --goal 8:"nine of ten"; --days 2: it must hold two days in a row; --stale HOURS, --who W, --from "what counts it"
+  add NAME VALUE [--did "what was changed"] [--at TIME]        its number now, one for each goal; a program may call this. act NAME LINE: what comes next
+  climbs [--json]                  every climb: where it began, its best, now, what moved it last, what comes next. They stay home: nothing exports them
   page | check                     write hillclimb.html beside the record | red when the page is not the
                                    record, or is too long for a phone; it leaves a picture of it
   skills [--to DIR]                give Claude Code, Codex or Gemini the two skills in skills/, so your agent can climb with you
@@ -313,9 +317,20 @@ def main(argv=None):
     p.add_argument('--card')
     p.add_argument('--memory', type=float)
     p.add_argument('--memory-speed', type=float)
+    p = sub.add_parser('climb')
+    p.add_argument('id', metavar='NAME')
+    for k, words in (('says', 'its plain name, six words at most'), ('unit', None), ('who', 'who climbs'), ('from', 'the program its number comes from, or why there is none')):
+        p.add_argument('--' + k, help=words, dest='source' if k == 'from' else k)
+    p.add_argument('--better', choices=('less', 'more'))
+    p.add_argument('--goal', action='append', metavar='N[:WHAT]')
+    p.add_argument('--days', type=int, help='whole days in a row the goal must hold')
+    p.add_argument('--stale', type=float, metavar='HOURS', help='a number older than this is called old')
+    sub.add_parser('climbs').add_argument('--json', action='store_true')
     p = sub.add_parser('add')
-    p.add_argument('value', type=float)
-    p.add_argument('unit', nargs='?')
+    p.add_argument('value', help='a run: its number. A climb: its name, and then its number')
+    p.add_argument('more', nargs='*', metavar='UNIT')
+    p.add_argument('--at', help='for a climb: when it was so; default: now')
+    p.add_argument('--did', help='for a climb: what was changed before this number, in plain words')
     for k, words in (('job', 'the kind of work, in words you will use again'), ('proof', 'where the number can be checked'), ('card', None), ('model', None), ('pack', 'the file it ran with'), ('what', None), ('when', 'a day, or in words, "week 50"; default: today'), ('out', 'the folder of the page')):
         p.add_argument('--' + k, *(['--file'] if k == 'pack' else []), help=words)
     p.add_argument('--agents', '--chats', type=int, help='how many chats at once; the number is then what all of them got together; default: one')
@@ -352,6 +367,8 @@ def main(argv=None):
     try:
         code = run(o)
         if o.cmd in ('record', 'predict', 'score', 'close', 'act', 'plain', 'merge'):   # as start and add do: who writes a line sees it on the page
+            if o.cmd == 'act' and o.id in climbs.names(climbs.home(o.atlas or nearest())):
+                return code   # a climb stands on no page of ours
             a = record.open_atlas(o.atlas or nearest())
             if not a.meta.get('reader') and os.path.exists(os.path.join(a.root, 'hillclimb.html')):
                 draw(a)
@@ -376,6 +393,21 @@ def run(o):
         print('Then tell your agent, %s: "Climb with me, by the hillclimb skill. Hillclimb is in %s"' % (', '.join(n for n, _ in got), os.path.dirname(os.path.dirname(agents.HERE))))
         return 0
     root = o.atlas or nearest()
+    if o.cmd in ('climb', 'climbs', 'act') or o.cmd == 'add' and climbs.number(o.value) is None:
+        at = climbs.home(root)
+        if o.cmd == 'climbs':
+            print(json.dumps(climbs.read(at), ensure_ascii=False, indent=1) if o.json else '\n'.join(climbs.told(at)) or 'No climb yet. The first: %sclimb NAME --says "Plain name" --unit U --better more --goal N' % SAY)
+            return 0
+        if o.cmd != 'act' or o.id in climbs.names(at):
+            if o.cmd == 'act' and not 1 < len(o.line.split()) <= record.PLAIN_WORDS:
+                raise record.Refused('at most %d words, the first one says what to do' % record.PLAIN_WORDS)
+            print((climbs.define(at, o) if o.cmd == 'climb' else climbs.reading(at, o.value, o.more, o.at, o.did) if o.cmd == 'add' else
+                   climbs.write(at, o.id, {k: v for k, v in (('at', climbs.moment()), ('next', o.line), ('who', o.who), ('by', o.by)) if v}))['line'])
+            return 0
+    if o.cmd == 'add':
+        o.value, o.unit = climbs.number(o.value), ' '.join(o.more) or None
+        if o.at or o.did:
+            raise record.Refused('--at and --did are for a climb: add NAME VALUE. A run says --when and --what')
     if o.cmd in ('pick', 'fits') and not o.atlas and not os.path.exists(os.path.join(root, 'atlas.json')):   # a question before there is an atlas: answered from the public models, nothing is kept
         with tempfile.TemporaryDirectory() as d:
             a = record.init(os.path.join(d, 'my-record'))
@@ -1293,12 +1325,14 @@ def ask(o, a):
         n = engine.next_(a, record.today())
         rows, ideas = [r for r in n['rows'] if fits(r)], [r for r in n['ideas'] if fits(r)]
         if o.json:
-            print(json.dumps({'rows': rows[:o.n], 'ideas': ideas[:o.n], 'silent': [r['id'] for r in n['silent'] if fits(r)]}, ensure_ascii=False, indent=1, default=str))
+            print(json.dumps({'rows': rows[:o.n], 'together': engine.together(rows), 'ideas': ideas[:o.n], 'silent': [r['id'] for r in n['silent'] if fits(r)]}, ensure_ascii=False, indent=1, default=str))
             return 0
         for r in rows[:o.n]:
             if r.get('do'):
                 print(r['do'] + '. So far:')
             print(('RUNNING ' if r['running'] else 'SAID TO BE RUNNING, no word for %d days: ' % r['quiet'] if r.get('quiet') else '') + line(r) + ('\n    held by %s, done by %s' % (r['who'], r['by']) if r['taken'] else '') + '\n    why: ' + r['because'] + '\n    ' + ('forecast of %s: %s\n    ' % (r['forecast']['when'][:10], said(r['forecast'])) if r['forecast'] else '') + r['trust'] + ('\n    costs, as a rule: ' + r['cost'] if r['cost'] else '') + ('\n    bar: ' + cut(r['bar'], 160) if r.get('bar') else ''))
+        for t in engine.together(rows)[:1]:
+            print('TOGETHER FIRST, on %s: %s + %s\n    no result of the two in one run is recorded; take them apart afterwards\n    %s' % (a.kinds.get(t['cards'][0], t['cards'][0]), *t['do'], ', '.join(i.split('/')[-1] for i in t['ids'])))
         for r in ideas[:3]:
             f = a.rows['levers'][r['from']]
             print('IDEA for %s: %s\n    it gained %s on %s: %s\n    %s | %s' % ('/'.join(r['cards']), r['what'], gain(f), '/'.join(engine.cards_of(f)), cut(f.get('plain') or f['what'], 130), r['because'], r['from'].split('/')[-1]))

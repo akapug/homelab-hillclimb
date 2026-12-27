@@ -361,7 +361,7 @@ def export(atlas, out, away=True, sources=None):
     if os.listdir(out):
         raise Refused('%s is not empty' % out)
     with open(os.path.join(out, 'atlas.json'), 'w', encoding='utf-8') as f:
-        json.dump({k: v for k, v in dict(atlas.meta, goals=atlas.goals, means=atlas.means, kinds=atlas.kinds, job_words=atlas.job_words, jobs=atlas.jobs, writes=atlas.writes, costs=atlas.costs, prices=atlas.prices).items() if k not in ('reader', 'from', '_doc') + ('tools', 'moved') * away and v} | ({'from': sources} if sources else {}), f, indent=1, ensure_ascii=False)
+        json.dump({k: v for k, v in dict(atlas.meta, goals=atlas.goals, means=atlas.means, kinds=atlas.kinds, job_words=atlas.job_words, jobs=atlas.jobs, writes=atlas.writes, costs=atlas.costs, prices=atlas.prices).items() if k not in ('reader', 'from', 'climbs', '_doc') + ('tools', 'moved') * away and v} | ({'from': sources} if sources else {}), f, indent=1, ensure_ascii=False)
         f.write('\n')
     n = left = 0
     plain = lambda x: {k: plain(v) for k, v in x.items() if not k.startswith('_') and v is not None} if isinstance(x, dict) else [plain(v) for v in x] if isinstance(x, list) else x

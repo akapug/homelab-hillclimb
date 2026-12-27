@@ -1,6 +1,7 @@
 """The questions. The command line and the page both ask these, so they cannot differ. No number is made here that the record does
 not hold, except counts of records and the middle of recorded gains; both are labelled as such."""
 import collections
+import itertools
 import datetime
 import math
 import re
@@ -444,6 +445,20 @@ def next_(a, today):
         seen[r['from']] += 1
     ideas.sort(key=lambda r: r['_turn'])
     return {'rows': rows, 'silent': silent, 'ideas': ideas}
+
+
+def together(rows):
+    """of the open changes in next_'s order the best two for each card and goal: one model, two places of change that were settled before. Both are open, so nobody has a result of the two in
+    one run. Put together first; take one out again only when it is worth knowing which did it"""
+    free = [r for r in rows if r['kind'] == 'lever' and not r['taken'] and len(cards_of(r)) == 1 and (r.get('do') or r.get('plain')) and r['like']['n'] >= ENOUGH and r['means'] != 'other']
+    best = {}
+    for x, y in itertools.combinations(free, 2):
+        k = (cards_of(x)[0], x['goal'])
+        if k == (cards_of(y)[0], y['goal']) and x['means'] != y['means'] and x.get('model') == y.get('model'):
+            w = worth(x['like'], x['forecast']) + worth(y['like'], y['forecast'])
+            if w > best.get(k, (0,))[0]:
+                best[k] = w, x, y
+    return [{'cards': [k[0]], 'goal': k[1], 'ids': [x['id'], y['id']], 'do': [(r.get('do') or r['plain']).rstrip('.') for r in (x, y)]} for k, (_, x, y) in sorted(best.items(), key=lambda e: -e[1][0])]
 
 
 def tools(a, at):

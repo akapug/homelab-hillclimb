@@ -33,7 +33,7 @@ def look(folder):
     got = shoot(page, picture)
     if 'why' in got:
         return got
-    out = {'page': sha, 'words': got['words'], 'screens': round(got['height'] / PHONE[1], 2)}
+    out = {'page': sha, 'words': got['words'], 'screens': round(got['height'] / PHONE[1], 2), **({'broke': got['broke']} if got.get('broke') else {})}
     with open(seen, 'w', encoding='utf-8') as f:
         json.dump(out, f)
     return dict(out, picture=picture)
@@ -54,6 +54,6 @@ def shoot(page, picture, *until):
 
 
 def over(got, limits=None):
-    """which limits the page breaks, each by its name"""
+    """which limits the page breaks, each by its name; and before them whether its own code broke, for a page that draws nothing is short"""
     limits = dict(LIMITS, **(limits or {}))
-    return ['hillclimb.html is over its limit of %s on a phone: %g, limit %g' % (k, got[k], limits[k]) for k in LIMITS if k in got and got[k] > limits[k]]
+    return (['hillclimb.html breaks in the browser: ' + got['broke']] if got.get('broke') else []) + ['hillclimb.html is over its limit of %s on a phone: %g, limit %g' % (k, got[k], limits[k]) for k in LIMITS if k in got and got[k] > limits[k]]
