@@ -526,6 +526,7 @@ let turn = 0;
 function models() {
   const rows = D.models.map(modelRow).filter(Boolean), n = D.models.reduce((s, m) => s + m.recipes.filter(r => fits({ cards: r[2], goal: r[1] })).length, 0);
   if (!rows.length || D.away && !n) return '';
+  if (!n && !shown.models) return '';
   if (!shown.models) return '<section id="models" class="shut"><button data-more="models" data-step="1">' + many(n, 'recipe', 'recipes') + '</button></section>';
   return '<section id="models"><div class="head m"><h2>Recipes by model</h2><span class="where"></span><span' + tip('One square for each recipe; the dark ones have something left to try.') + '>left</span><span class="n">recipes</span></div><ul class="rows">' + rows.join('') + '</ul></section>';
 }

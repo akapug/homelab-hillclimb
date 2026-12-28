@@ -727,6 +727,9 @@ def shown(a):
     memory = fits.own(a, card) or fits.memories(a)[0]   # with no card recorded that is the one computer's
     d = shelf()
     rows, lead, shifts = answer(a, card, memory, 3, d)
+    guessed = [p for p in rows if not p['run']][max(0, 3 - sum(bool(p['run']) for p in rows)):]   # three lines on a phone: what you measured, and guesses up to that; pick names them all
+    rows = [p for p in rows if p is lead or not any(p is g for g in guessed)]
+    shifts = [x for x in shifts if x[0] in {p['model']['name'] for p in rows if not p['run']}]
     return {'kind': card['kind'], 'here': about(card, memory), 'moved': moved(shifts, sum(a.ours(r) for r in a.rows['runs'].values()) == 1), 'engine': d['engine'], 'changes': changes(a, lying([lead] if lead else []), (card.get('gb') or 0) - (card.get('used') or card.get('taken') or 0))[:3], 'words': words(rows, memory) + [x for x in (chosen(d), lead and small(a, lead, card, memory), sure(d, rows, memory, card)) if x], 'rows': [
         {k: v for k, v in {'name': p['model']['name'], 'file': p['file']['name'], 'id': p['file']['id'], 'size': lies(p, card), 'licence': p['model']['licence'], 'url': 'https://huggingface.co/' + p['model']['repo'], 'value': float(('%.3g' if p['run'] or p.get('seen') else '%.2g') % p['value']), 'seen': p.get('seen'),
                            'run': p['run'] and 1, 'drafts': p['run'] and p['run'].get('drafts'), 'low': p.get('low') and float('%.2g' % p['low']), 'high': p.get('high') and float('%.2g' % p['high']), 'lead': int(p is lead or p['file']['id'] == lead['file']['id']), 'line': SAY + 'run ' + p['file']['id'], 'hand': line(p, memory)}.items() if v} for p in rows]}

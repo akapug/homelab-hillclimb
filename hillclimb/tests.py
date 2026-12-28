@@ -448,7 +448,8 @@ runpy.run_module('hillclimb', run_name='__main__', alter_sys=False)'''
         self.assertIn('start with Gemma-4-26B-A4B.', said)
         self.assertEqual([r[0] for r in order()][:3], was)
         self.assertRegex(said, r'Your results moved [^\n]*Gemma-4-26B-A4B from [\d.]+ to 141')
-        self.assertRegex(read(os.path.join(self.at, 'hillclimb.html')), r'Your results moved [^"]*Gemma-4-26B-A4B from [\d.]+ to 141')
+        first_ = json.loads(re.search(r'<script id="data" type="application/json">(.*?)</script>', read(os.path.join(self.at, 'hillclimb.html')), re.S).group(1))['first']['rows']
+        self.assertEqual((len(first_), sorted(r['value'] for r in first_ if r.get('run'))), (3, [21.8, 141.0]), 'three lines on a phone, both of his among them')
         a = record.open_atlas(self.at)
         self.assertEqual([(r['name'], r['lead']) for r in first.shown(a)['rows'] if r.get('lead')], [('Gemma-4-26B-A4B', 1)], 'and the page points at the same one')
 
