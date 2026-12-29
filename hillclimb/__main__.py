@@ -16,7 +16,7 @@ import time
 import webbrowser
 from xml.etree import ElementTree
 
-from . import agents, climbs, engine, first, fits, look, page, play, record
+from . import agents, asked, climbs, engine, first, fits, look, page, play, record
 
 ABOUT = """Homelab Hillclimb. The loop: record what you measured, predict before you run, ask what to try next, close with the reason.
 
@@ -38,7 +38,7 @@ ABOUT = """Homelab Hillclimb. The loop: record what you measured, predict before
   pairs                            what was set side by side, and how many times better it was
   tried [--goal G] [--card C]      each kind of change on each card: kept of settled, and the pairs nobody tried
   models [NAME]                    the recipes of each model; with a name each one under the one it came from
-  like WORDS                       what was tried like this, and how it ended
+  like WORDS [--card C]            what was tried like this, and how it ended
   show ID                          one record whole, with its proof
   record NOUN key=value ...        a line; numbers and JSON are read as such (record --help names the nouns)
   predict CHANGE --value V --low L --high H --unit U        a forecast of what a try will give, frozen now. Units that compare: x
@@ -85,7 +85,8 @@ def like_text(a, r, k=None):
 
 def line(r):
     bits = [str(r.get('when') or 'undated')[:10], '/'.join(engine.cards_of(r)), r.get('goal'), r.get('word') or r.get('state'), gain(r)]
-    return '%s\n    %s | %s' % (cut(r['plain'] + ' (' + str(r.get('what')) + ')' if r.get('plain') and r['plain'] != r.get('what') else r.get('what'), 200), ' | '.join(str(b) for b in bits if b), r['id'].split('/')[-1])
+    plain, what = engine.told(r.get('plain')), engine.told(r.get('what'))
+    return '%s\n    %s | %s' % (cut('%s (%s)' % (plain, what) if plain and plain != what else what, 200), ' | '.join(str(b) for b in bits if b), r['id'].split('/')[-1])
 
 
 def pairs(items):
@@ -114,7 +115,7 @@ def nearest():
     if os.path.exists(os.path.join(d, 'atlas.json')):
         return d
     here = glob.glob('*/atlas.json')
-    return os.path.dirname(here[0]) if len(here) == 1 else os.getcwd()
+    return os.path.dirname(here[0]) if len(here) == 1 else os.environ.get('HILLCLIMB_RECORD') or os.getcwd()   # a computer with one record for everybody names it there
 
 
 SAY = first.SAY
@@ -148,6 +149,32 @@ def named(a, text):
     mine = [c for c in a.rows['cards'].values() if a.ours(c)]
     kinds = {c['kind'] for c in fits.called(a, text) if c.get('ours')}
     return [c for c in mine if text in (c['id'], c['id'].split('/')[-1], c['kind'], c['name'])] or [c for c in mine if fits.word(text) in (fits.word(c['name']), fits.word(c['kind']))] or [c for c in mine if c['kind'] in kinds]
+
+
+GOAL_WORDS = {'speed': 'fast faster throughput tps tok/s tokens agents raw latency wait time', 'smarts': 'smart quality answers right accuracy exam score better', 'room': 'memory context kv size vram fit',
+              'reliability': 'reliable stable stability loops loop crash crashes errors', 'cost': 'power watts watt money price energy cheap', 'reach': 'new more hardware boxes'}
+
+
+def goal_of(a, text):
+    """the goal somebody means: its id, its name, or a plain word for it; else the list"""
+    w = text.lower().strip()
+    for hit in ([g for g, n in a.goals.items() if w in (g.lower(), str(n).lower())], [g for g in a.goals if w in GOAL_WORDS.get(g, '').split()], [g for g, n in a.goals.items() if len(w) > 2 and (g.lower().startswith(w) or str(n).lower().startswith(w))]):
+        if len(hit) == 1:
+            return hit[0]
+    raise record.Refused('no goal is called "%s". The goals: %s' % (text, ', '.join(g if g.lower() == str(n).lower() else '%s (%s)' % (g, n) for g, n in a.goals.items())))
+
+
+def kind_of(a, text):
+    """the kind of card somebody means: by its id, its name, a part of either that only one card has (3090, arc), the number a box gives it (b70-1) or the box it is in; else the list"""
+    kinds, w = {c['kind'] for c in a.rows['cards'].values()}, fits.word(text)
+    part = lambda s: re.search(r'(?<![a-z0-9])' + re.escape(text.lower()), str(s).lower())
+    for hit in ({text} & kinds, {c['kind'] for c in named(a, text)}, {k for k in kinds if fits.word(re.sub(r'-\d$', '', text)) == fits.word(k)}, {k for k in kinds if w and fits.word(k).startswith(w)},
+                {c['kind'] for c in a.rows['cards'].values() if part(a.kinds.get(c['kind'], '')) or part(c['name'])}):
+        if len(hit) == 1:
+            return hit.pop()
+        if hit:
+            raise record.Refused('"%s" can be %s: which one?' % (text, ' or '.join(sorted(hit))))
+    raise record.Refused('--card: one of ' + ', '.join(sorted(kinds)))
 
 
 def fill(a, noun, row):
@@ -225,7 +252,9 @@ def main(argv=None):
         p.add_argument('--json', action='store_true')
         if c != 'best':
             p.add_argument('--goal')
-            p.add_argument('-n', type=int, default=10)
+            p.add_argument('-n', type=int, default=3 if c == 'next' else 10)
+        if c == 'next':
+            p.add_argument('words', nargs='*', help='your own idea in a few words: what is closed near it is said first')
     p = sub.add_parser('models')
     p.add_argument('name', nargs='?')
     p.add_argument('--card')
@@ -248,6 +277,7 @@ def main(argv=None):
     p.add_argument('--json', action='store_true')
     p = sub.add_parser('like')
     p.add_argument('words', nargs='+')
+    p.add_argument('--card', help='only what names this card')
     p.add_argument('--json', action='store_true')
     p = sub.add_parser('show')
     p.add_argument('id')
@@ -294,6 +324,7 @@ def main(argv=None):
     p.add_argument('line')
     p.add_argument('--who', help='who does it; with --by it stands at the top of next')
     p.add_argument('--by', help='the day it is done, at most a week away')
+    p.add_argument('--minutes', type=float, help='how long it needs the card; next puts first what gives most for an hour of it')
     p = sub.add_parser('start')
     p.add_argument('dir', nargs='?', help='default: the record here, else my-record')
     p.add_argument('--card', help='a card that shops know, or GBxGB/s, 24x1008')
@@ -420,8 +451,11 @@ def run(o):
         start(o)
         root = 'my-record'
     a = record.open_atlas(root)
+    asked.one(a.root, o.cmd)
     if o.cmd == 'add':
         return add(o, a)
+    if o.cmd in ('next', 'last', 'closed', 'forecasts', 'models', 'tried') and o.goal:
+        o.goal = goal_of(a, o.goal)
     if o.cmd in ('last', 'closed', 'next', 'best', 'forecasts', 'models'):
         return ask(o, a)
     if o.cmd == 'pick':
@@ -453,12 +487,20 @@ def run(o):
             print('%-34s%s' % (cut(a.means.get(m, m), 33), ''.join('%11s' % cell(k) for k in kinds)))
         return 0
     if o.cmd == 'like':
-        hits = engine.like_words(a, ' '.join(o.words))
+        o.card = o.card and kind_of(a, o.card)
+        hits, none = engine.like_words(a, ' '.join(o.words), card=o.card), engine.unknown(a, ' '.join(o.words))
+        if none and not o.json:   # a name nobody wrote down is said to be missing; what holds only the other words is no answer to it
+            print('No line of the record holds %s.' % ' or '.join('"%s"' % w for w in none) + (' With the other words:' if hits else ''))
+            if not hits:
+                return 0
         print(json.dumps([dict(r, noun=n) for n, r in hits], ensure_ascii=False, indent=1, default=str) if o.json else
               '\n'.join('%s: %s' % (n[:-1], line(dict(r, what=r['goal'], goal=r.get('for')) if n == 'plans' else r)) for n, r in hits) or 'nothing like it is recorded')
+        if o.card and not o.json:
+            print('Only what names the %s was searched. Without --card: every line.' % o.card)
         return 0
     if o.cmd == 'show':
-        noun, r = a.find(o.id)
+        hand = [r for r in a.frozen() if o.id in (r['id'], r['id'].split('/')[-1])]   # a try that somebody else has in hand is no line of the record
+        noun, r = ('in hands', {k: v for k, v in hand[0].items() if k[0] != '_'}) if hand else a.find(o.id)
         print('%s %s' % (noun[:-1], r['id']))
         for k, v in r.items():
             if k not in ('id', 'proof') and v not in (None, '', []):
@@ -531,7 +573,8 @@ def run(o):
         if noun != 'levers':
             raise record.Refused('%s is a line of %s; only a change is closed' % (r['id'], noun))
         number = measured(o, a, r)
-        new = dict(r, state=o.verdict, why=o.why + (' No number: ' + o.no_number if o.no_number else ''), when=record.today(), proof=(r.get('proof') or []) + [{'text': o.proof}], plain=o.plain or r.get('plain'))
+        loose = '' if number or o.no_number else ' Measured: %s to %s%s%s.' % (num(o.before), num(o.after), '' if o.unit == '%' else ' ', o.unit)
+        new = dict(r, state=o.verdict, why=o.why + (' No number: ' + o.no_number if o.no_number else loose), when=record.today(), proof=(r.get('proof') or []) + [{'text': o.proof}], plain=o.plain or r.get('plain'))
         new.pop('word', None)
         if o.gain:
             x, _, text = o.gain.partition(':')
@@ -540,6 +583,8 @@ def run(o):
         if number:
             a.append('runs', number)
         print('%s: %s' % (r['id'], o.verdict))
+        if loose:
+            print('Its numbers stand in its words. With --job "the work it was measured on" they are a line of their own, to compare others with.')
         said = [f for f in a.rows['forecasts'].values() if f.get('lever') == r['id']]
         for f in [f for f in said if f.get('measured') is None]:
             got = result(f, number, said)
@@ -554,10 +599,11 @@ def run(o):
         if not 1 < len(o.line.split()) <= record.PLAIN_WORDS:
             raise record.Refused('at most %d words, the first one says what to do' % record.PLAIN_WORDS)
         held = {k: v for k, v in (('who', o.who), ('by', o.by)) if v}
+        long = {'minutes': o.minutes} if o.minutes else {}
         if held and not engine.taken(held, record.today()):
             raise record.Refused('--who and --by belong together, and the day lies within a week')
-        a.act(a.rows['levers'].get(r['id'], r), o.line, **held)
-        print('%s: %s%s' % (r['id'], o.line, ', %s, by %s' % (o.who, o.by) if held else ''))
+        a.act(a.rows['levers'].get(r['id'], r), o.line, **held, **long)
+        print('%s: %s%s%s' % (r['id'], o.line, ', %s, by %s' % (o.who, o.by) if held else '', ', %g minutes of the card' % o.minutes if long else ''))
         return 0
     if o.cmd == 'plain':
         noun, r = a.find(o.id)
@@ -632,7 +678,9 @@ def measured(o, a, r):
     """the run line a closing lever brings, checked before anything is written; None with --no-number"""
     if o.no_number:
         return None
-    lack = [k for k in ('job', 'before', 'after', 'unit') if getattr(o, k) is None]
+    lack = [k for k in ('before', 'after', 'unit') if getattr(o, k) is None]
+    if not lack and not o.job:   # a number without the work it was measured on is told in the words; it is no line that can be compared
+        return None
     if lack:
         raise record.Refused('a change ends with its numbers: --%s, or --no-number with the reason' % ', --'.join(lack))
     here = [c['id'] for c in named(a, o.card)] if o.card else [c['id'] for c in a.rows['cards'].values() if a.ours(c) and c['kind'] in engine.cards_of(r)]
@@ -1287,12 +1335,99 @@ def what_fits(o, a):
     return 0
 
 
+def queue(a):
+    """each card of ours with what is said to run on it, is held for it this week or is booked -> [card, [line]]; a card with none waits for a try"""
+    rows, booked = [r for r in engine.next_(a, record.today())['rows'] if r['running'] or r['taken']], a.booked()
+    out = []
+    for c in a.rows['cards'].values():
+        if a.ours(c) and not c.get('quiet') and not c.get('thing') and c['kind'] != 'none':
+            out.append([c, [x['line'] for x in booked if x['card'] == c['id']] + ['%s%s' % ('runs: ' if r['running'] else 'held by %s until %s: ' % (r['who'], r['by']), cut((r.get('do') or r.get('plain') or r['what']).rstrip('.'), 90)) for r in rows if c['kind'] in engine.cards_of(r)]])
+    return out
+
+
+def queued(a, kind=None):
+    for c, said in queue(a):
+        if not kind or c['kind'] == kind:
+            print('%s: %s' % (c['name'], '; '.join(said) or 'NOTHING QUEUED'))
+
+
+def trial(a, r, i):
+    """one try, as a climber needs it: what to do, what it should give and how sure that is, how long it holds the card, and what was closed near it"""
+    f, u = r['forecast'], r['trust']
+    print('%d. %s' % (i, (r.get('do') or r.get('plain') or cut(r['what'], 160)).rstrip('.') + '.'))
+    if r.get('quiet'):
+        print('   SAID TO BE RUNNING, no word for %d days' % r['quiet'])
+    if r.get('do') and r.get('plain'):
+        print('   so far: ' + r['plain'])
+    if (r.get('do') or r.get('plain')) and r['what'] not in (r.get('do'), r.get('plain')):
+        print('   what: ' + cut(r['what'], 170))
+    print('   gives: %s' % ('%s, said %s%s' % (said(f), f['when'][:10], ', of: ' + cut(f['what'], 70) if f.get('what') and f['what'] != r['what'] else '') if f else 'no forecast is written. ' + r['because']))
+    if r['timed'] or r['cost']:
+        print('   costs: ' + '; '.join(x for x in ('%g minutes of the card%s' % (r['minutes'], '' if r['timed'] == 'own' else ', as a rule') if r['timed'] else '', r['cost']) if x))
+    print('   ' + u if not f else '   why: %s\n   %s' % (r['because'], u))
+    if r.get('bar'):
+        print('   kept when: ' + cut(r['bar'], 160))
+    near = engine.ended(a, r)
+    for x in near or [x for x in [engine.lately_ended(a, r)] if x]:
+        print('   %s, %s: %s (%s)%s' % ('closed near it' if near else 'last one closed of its kind', str(x.get('when') or 'undated')[:10], cut(x.get('plain') or x['what'], 110), x['id'].split('/')[-1], '. ' + cut(x.get('why') or x.get('note'), 150) if x.get('why') or x.get('note') else ''))
+    print('   %s, %s, open since %s, %s' % ('/'.join(engine.cards_of(r)) or 'any card', a.goals.get(r['goal'], r['goal']), str(r.get('when') or 'an unknown day')[:10], r['id'].split('/')[-1]))
+
+
+HAND = 5   # so many of the tries that others hold are told
+
+
+def what_next(o, a):
+    """one call of a climber: three tries for this card and goal, each with its forecast, its minutes and what is closed near it"""
+    words = ' '.join(o.words)
+    n = engine.advise(a, record.today(), o.card, o.goal, words)
+    rows, ideas, silent = n['rows'], n['ideas'], n['silent']
+    if o.json:
+        print(json.dumps({'rows': (n['held'] + rows)[:max(o.n, 10)], 'together': engine.together(rows), 'ideas': ideas[:max(o.n, 10)], 'silent': [r['id'] for r in silent], 'hand': [{k: v for k, v in r.items() if k[0] != '_'} for r in n['hand']], 'queue': {c['id']: said for c, said in queue(a)}}, ensure_ascii=False, indent=1, default=str))
+        return 0
+    if not (o.card or o.goal or words) and len(rows) > 12 and len({k for r in rows for k in engine.cards_of(r)}) > 1:
+        print('Which card, and for what? For instance: %snext --card %s --goal %s' % (SAY, *max({(c, r['goal']) for r in rows for c in engine.cards_of(r) if r['goal']}, key=lambda k: sum(k[0] in engine.cards_of(r) and k[1] == r['goal'] for r in rows))))
+        for k in sorted({k for r in rows for k in engine.cards_of(r)}, key=lambda k: -sum(k in engine.cards_of(r) for r in rows)):
+            print('  --card %-8s %s' % (k, ', '.join('%s %d' % (g, m) for g in a.goals if (m := sum(k in engine.cards_of(r) and r['goal'] == g for r in rows)))))
+        queued(a)
+        return 0
+    if words:
+        print('Your idea: ' + words)
+        if n['unknown']:
+            print('   no line of the record holds %s' % ' or '.join('"%s"' % w for w in n['unknown']))
+        for r in n['ended'] + n['open']:
+            print('   %s, %s: %s (%s)%s' % (r.get('word') or r['state'], str(r.get('when') or 'undated')[:10], cut(r.get('plain') or r['what'], 110), r['id'].split('/')[-1], '. ' + cut(r.get('why') or r.get('note'), 150) if r['state'] == 'closed' and (r.get('why') or r.get('note')) else ''))
+        print('   Not written down yet? One line before it runs: ' + SAY + 'record changes what=%s plain="..." goal=%s means=%s%s' % (shlex.quote(words), o.goal or '|'.join(a.goals), '|'.join(a.means), ' cards=\'["%s"]\'' % o.card if o.card else ''))
+    for r in n['hand'][:HAND] if o.card or o.goal or words else []:   # what others froze a forecast for: nobody has to write it into the record, and nobody plays it a second time
+        print('IN HAND%s: %s%s%s\n   %s' % (' of ' + r['held'] if r.get('held') else '', cut(r.get('plain') or r['what'], 150), ', ' + r['gives'] if r.get('gives') else '',
+              ', in the queue, %g minutes' % r['minutes'] if r.get('queued') else ', about %g minutes' % r['minutes'] if r.get('minutes') else '', 'forecast frozen %s: %s' % (r['at'][:16].replace('T', ' '), r['proof'][0]['text'])))
+    if len(n['hand']) > HAND and (o.card or o.goal or words):
+        print('%d more in hand: next --json lists them' % (len(n['hand']) - HAND))
+    for i, r in enumerate(rows[:o.n], 1):
+        trial(a, r, i)
+    if len(rows) > o.n:
+        print('%d more: -n %d' % (len(rows) - o.n, len(rows)))
+    if hard(a) and (a.meta.get('reader') or any(said for _, said in queue(a))):
+        queued(a, o.card)
+    for t in engine.together(rows)[:1]:
+        print('TOGETHER FIRST, on %s: %s + %s\n    no result of the two in one run is recorded; take them apart afterwards\n    %s' % (a.kinds.get(t['cards'][0], t['cards'][0]), *t['do'], ', '.join(i.split('/')[-1] for i in t['ids'])))
+    for r in ideas[:3 if len(rows) < o.n else 1]:
+        f = a.rows['levers'][r['from']]
+        print('IDEA for %s: %s\n    it gained %s on %s: %s\n    %s | %s' % ('/'.join(r['cards']), r['what'], gain(f), '/'.join(engine.cards_of(f)), cut(f.get('plain') or f['what'], 130), r['because'], r['from'].split('/')[-1]))
+    if not rows and not ideas and not silent and not n['held']:
+        print('No change is written down%s.' % (' that fits this choice' if o.card or o.goal else ' yet') + ('\n' + then(a) if then(a) else ' Write down one change you could try: ' + TRY % ('Bigger batches', next(iter(a.goals)), next(iter(a.means)))))
+    if silent:
+        print('%d open changes have no word for over %d days: take one up or close it (next --json lists them)' % (len(silent), engine.QUIET_DAYS))
+    if not rows:
+        house(a, 'try')
+    if agents.hint(SAY) and not a.meta.get('reader'):
+        print(agents.hint(SAY))
+    return 0
+
+
 def ask(o, a):
     fits = lambda r: (not o.card or o.card in engine.cards_of(r) or not engine.cards_of(r) and not a.meta.get('reader')) and (not getattr(o, 'goal', None) or r.get('goal') == o.goal or r.get('for') == o.goal)
-    if o.card and o.card not in {c['kind'] for c in a.rows['cards'].values()}:
-        o.card = next((c['kind'] for c in named(a, o.card)), o.card)
-    if o.card and o.card not in {c['kind'] for c in a.rows['cards'].values()}:
-        raise record.Refused('--card: one of ' + ', '.join(sorted({c['kind'] for c in a.rows['cards'].values()})))
+    if o.card:
+        o.card = kind_of(a, o.card)
     if o.cmd == 'best':
         rows = [b for b in engine.best(a) if not o.card or b['card']['kind'] == o.card]
         if not rows and not o.json:
@@ -1322,29 +1457,7 @@ def ask(o, a):
         house(a, 'card')
         return 0
     if o.cmd == 'next':
-        n = engine.next_(a, record.today())
-        rows, ideas = [r for r in n['rows'] if fits(r)], [r for r in n['ideas'] if fits(r)]
-        if o.json:
-            print(json.dumps({'rows': rows[:o.n], 'together': engine.together(rows), 'ideas': ideas[:o.n], 'silent': [r['id'] for r in n['silent'] if fits(r)]}, ensure_ascii=False, indent=1, default=str))
-            return 0
-        for r in rows[:o.n]:
-            if r.get('do'):
-                print(r['do'] + '. So far:')
-            print(('RUNNING ' if r['running'] else 'SAID TO BE RUNNING, no word for %d days: ' % r['quiet'] if r.get('quiet') else '') + line(r) + ('\n    held by %s, done by %s' % (r['who'], r['by']) if r['taken'] else '') + '\n    why: ' + r['because'] + '\n    ' + ('forecast of %s: %s\n    ' % (r['forecast']['when'][:10], said(r['forecast'])) if r['forecast'] else '') + r['trust'] + ('\n    costs, as a rule: ' + r['cost'] if r['cost'] else '') + ('\n    bar: ' + cut(r['bar'], 160) if r.get('bar') else ''))
-        for t in engine.together(rows)[:1]:
-            print('TOGETHER FIRST, on %s: %s + %s\n    no result of the two in one run is recorded; take them apart afterwards\n    %s' % (a.kinds.get(t['cards'][0], t['cards'][0]), *t['do'], ', '.join(i.split('/')[-1] for i in t['ids'])))
-        for r in ideas[:3]:
-            f = a.rows['levers'][r['from']]
-            print('IDEA for %s: %s\n    it gained %s on %s: %s\n    %s | %s' % ('/'.join(r['cards']), r['what'], gain(f), '/'.join(engine.cards_of(f)), cut(f.get('plain') or f['what'], 130), r['because'], r['from'].split('/')[-1]))
-        silent = [r for r in n['silent'] if fits(r)]
-        if not rows and not ideas and not silent:
-            print('No change is written down%s.' % (' that fits this choice' if o.card or o.goal else ' yet') + ('\n' + then(a) if then(a) else ' Write down one change you could try: ' + TRY % ('Bigger batches', next(iter(a.goals)), next(iter(a.means)))))
-        if silent:
-            print('%d open changes have no word for over %d days: take one up or close it (next --json lists them)' % (len(silent), engine.QUIET_DAYS))
-        house(a, 'try')
-        if agents.hint(SAY):
-            print(agents.hint(SAY))
-        return 0
+        return what_next(o, a)
     if o.cmd == 'models':
         got = [(m, [r for r in rs if fits(r)]) for m, rs in engine.models(a) if not o.name or o.name.lower() in (m['id'].split('/')[-1].lower(), m['id'].split('/')[-1][2:].lower()) or o.name.lower() in m['name'].lower()]
         got = [(m, rs) for m, rs in got if rs or not o.card and not o.goal]

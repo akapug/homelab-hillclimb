@@ -711,6 +711,26 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_
         self.assertEqual([r['value'] for r in engine.leading(record.open_atlas(self.at), rows()[-2:])], [45], 'heat ended the 50: it was not held, so it does not lead')
         add('45', '--ended', 'tired', rc=2)
 
+    def test_how_often_it_is_asked_is_counted_at_home_and_told_to_nobody(self):
+        self.stranger()
+        path, at = os.path.join(self.at, 'atlas.json'), os.path.join(self.d, 'asked.json')
+        self.cli('next')
+        self.assertFalse(os.path.exists(at), 'a record that names no file for it counts nothing')
+        with open(path, encoding='utf-8') as f:
+            meta = dict(json.load(f), asked=at)
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(meta, f)
+        self.cli('next')
+        self.assertFalse(os.path.exists(at), 'nor does a copy that is no checkout')
+        os.mkdir(os.path.join(self.at, '.git'))
+        for line in (('next', '--goal', 'throughput'), ('like', 'batches'), ('check',)):
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                main(['--atlas', self.at, *line])
+        self.assertEqual(list(json.loads(read(at))['days'].values()), [2], 'two questions; a check asks nothing')
+        self.cli('export', os.path.join(self.d, 'out'))
+        self.assertNotIn('asked', read(os.path.join(self.d, 'out', 'atlas.json')))
+        self.assertIn('The goals: speed', self.cli('next', '--goal', 'nonsense', rc=2))
+
     def test_what_somebody_holds_for_this_week_stands_first(self):
         self.stranger()
         self.cli('record', 'levers', 'id=garage/l-2', 'what=other', 'goal=speed', 'means=other', 'state=open', 'plain=Other')

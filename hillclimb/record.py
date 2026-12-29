@@ -155,6 +155,8 @@ class Atlas:
             raise Refused('atlas.json: floor is {"value": 20, "unit": "tok/s"}')
         self.writes = meta.get('writes') or []   # the jobs that all count one chat writing: a speed of a file not yet tried is worked out from their runs
         self.costs = meta.get('costs') or {}   # place of change -> what a try of it usually costs
+        self.minutes = meta.get('minutes') or {}   # place of change -> minutes of the card such a try takes
+        self.around = meta.get('around') or {}   # goal -> places of change that lie around the model: they save waiting, the card writes no faster
         self.tools = meta.get('tools') or []   # calculators and gates of the house, each named where a climber needs it: {"at": "try", "does": "Before a launch", "line": "node check.js FILE"}
 
     def read(self, folder='', name=None):
@@ -193,6 +195,14 @@ class Atlas:
             x = run['before'] / run['value'] if lower_is_better(run['unit'], run.get('better')) else run['value'] / run['before']
             r['gain'] = {'x': float('%.3g' % x), 'run': run['id'], 'text': '%g to %g %s%s' % (run['before'], run['value'], run['unit'], ', %d agents' % run['agents'] if (run.get('agents') or 1) > 1 else '')}
         return self
+
+    def booked(self):
+        """rounds of the cards that somebody booked: [{"card": id, "line": what and when}]; a reader whose computers have a list of them reads it here"""
+        return []
+
+    def frozen(self, until=None):
+        """open tries that nobody wrote into the record: a reader whose people write a forecast down elsewhere before they run reads them there. They stand in what is asked, never in a page or a copy"""
+        return []
 
     def public(self, away=False):
         """this atlas as its page may show it, or, with away, as it leaves the house: without its proof pages. A reader with private words leaves them out here"""
@@ -361,7 +371,7 @@ def export(atlas, out, away=True, sources=None):
     if os.listdir(out):
         raise Refused('%s is not empty' % out)
     with open(os.path.join(out, 'atlas.json'), 'w', encoding='utf-8') as f:
-        json.dump({k: v for k, v in dict(atlas.meta, goals=atlas.goals, means=atlas.means, kinds=atlas.kinds, job_words=atlas.job_words, jobs=atlas.jobs, writes=atlas.writes, costs=atlas.costs, prices=atlas.prices).items() if k not in ('reader', 'from', 'climbs', '_doc') + ('tools', 'moved') * away and v} | ({'from': sources} if sources else {}), f, indent=1, ensure_ascii=False)
+        json.dump({k: v for k, v in dict(atlas.meta, goals=atlas.goals, means=atlas.means, kinds=atlas.kinds, job_words=atlas.job_words, jobs=atlas.jobs, writes=atlas.writes, costs=atlas.costs, minutes=atlas.minutes, prices=atlas.prices).items() if k not in ('reader', 'from', 'climbs', '_doc') + ('tools', 'moved', 'asked') * away and v} | ({'from': sources} if sources else {}), f, indent=1, ensure_ascii=False)
         f.write('\n')
     n = left = 0
     plain = lambda x: {k: plain(v) for k, v in x.items() if not k.startswith('_') and v is not None} if isinstance(x, dict) else [plain(v) for v in x] if isinstance(x, list) else x

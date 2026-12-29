@@ -26,7 +26,7 @@ SLACK = .35    # GB of the card --moe-cache-fit leaves unused beside that, read 
 HELD, SPARE, LEFT = .45, .27, 1.07   # GB: what a card's driver keeps; what stays free of it with --fit-target 256, and what llama-server leaves free unasked
 TOKENS = 16384 # tokens a chat has room for in the lines printed; chat in models.json is for these
 STRAY = 2.5    # a run of a file nobody listed, so many times off what its size says, is not of a file read whole on this card
-SAY = ('python' if os.name == 'nt' else 'python3') + ' -m hillclimb '
+SAY = os.environ.get('HILLCLIMB_SAY') or ('python' if os.name == 'nt' else 'python3') + ' -m hillclimb '   # an installed command says its own name
 LEAST = 15     # tok/s the low end of a forecast must reach, or the file is not named
 
 
