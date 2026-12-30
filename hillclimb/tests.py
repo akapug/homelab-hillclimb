@@ -1,6 +1,7 @@
 """the tests of the program: they need this folder and nothing else.   python3 -m unittest hillclimb.tests"""
 import html as html_
 import datetime
+import hashlib
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -88,6 +90,37 @@ class Hillclimb(Case):
         self.assertIn('15 words', self.cli('plain', 'l-1', ' '.join(['word'] * 16), rc=2))
         self.assertNotIn('bigger batches', self.cli('next'))
         self.assertIn('is not JSON', self.broken())
+
+    def test_a_change_that_ran_before_it_was_written_down_is_one_line(self):
+        # 2026-12-29: a try could be ended, but a finished change could not be added; the one who measured it sent its numbers to somebody else
+        self.stranger()
+        done = ('--verdict', 'kept', '--why', 'less waiting', '--proof', 'my log')
+        said = self.cli('add', 'I raised the batch', rc=2)
+        self.assertIn("close 'I raised the batch' --verdict", said)
+        said = self.cli('close', 'I raised the batch', *done, rc=2)
+        self.assertTrue(all(x in said for x in ('--goal', '--means', '--plain')), said)
+        self.assertEqual(len(record.open_atlas(self.at).rows['levers']), 1, 'nothing half written')
+        full = ('close', 'I raised the batch', '--goal', 'throughput', '--means', 'engine', '--plain', 'A larger batch, 5 % faster', *done, '--back', 'the old number', '--said', '+3 % [1, 6]')
+        self.assertIn('--gain', self.cli(*full, rc=2), 'it has a number, or says why not')
+        self.assertIn('+1.4 % [-0.3, 3.1]', self.cli(*full, '--gain', '5 percent', rc=2))
+        self.assertIn('inside its range', self.cli(*full[:-1], '+3 % [4, 6]', '--gain', '+5 %', rc=2))
+        self.assertEqual(len(record.open_atlas(self.at).rows['levers']), 1, 'nothing half written')
+        self.assertIn('measured 5: inside', self.cli(*full, '--gain', '+5 % [2, 8]'))
+        a = record.open_atlas(self.at)
+        r = next(r for r in a.rows['levers'].values() if r['what'] == 'I raised the batch')
+        self.assertEqual((r['state'], r['goal'], r['gain'], r['why'], r['cards']), ('kept', 'speed', {'x': 1.05, 'text': '+5 % [2, 8]'}, 'less waiting Way back: the old number.', ['some-card']))
+        self.assertEqual([(f['lever'], f['value'], f['measured']) for f in a.rows['forecasts'].values()], [(r['id'], 3, 5)])
+        self.assertIn('stands already', self.cli(*full, '--gain', '+5 % [2, 8]', rc=2))
+        self.cli('close', 'A smaller index', '--on-paper', '--goal', 'speed', '--means', 'engine', '--plain', 'A smaller index, half a percent', '--verdict', 'closed', '--why', 'too little', '--proof', 'my sum', '--gain', '+0.5 %')
+        self.assertEqual(next(r for r in record.open_atlas(self.at).rows['levers'].values() if r['what'] == 'A smaller index')['label'], 'DERIVED', 'what was worked out is not told as measured')
+        r = next(r for r in record.open_atlas(self.at).rows['levers'].values() if r['what'] == 'A smaller index')
+        self.assertEqual((r['why'], r.get('gain')), ('too little Worked out: +0.5 %.', None))
+        self.assertIn('kept', self.cli('close', 'Half the threads', '--goal', 'speed', '--means', 'engine', '--plain', 'Half the threads, a third faster', *done, '--said', '+20 % [0, 40]', '--job', 'one chat', '--before', '60', '--after', '80', '--unit', 'tok/s', '--agents', '8'))
+        a = record.open_atlas(self.at)
+        b = next(r for r in a.rows['levers'].values() if r['what'] == 'Half the threads')
+        self.assertEqual([(x['value'], x['before']) for x in a.rows['runs'].values() if x.get('lever') == b['id']], [(80, 60)])
+        self.assertEqual([round(f['measured'], 1) for f in a.rows['forecasts'].values() if f['lever'] == b['id']], [33.3])
+        self.cli('check')
 
     def broken(self):
         with open(os.path.join(self.at, 'runs.jsonl'), 'a') as f:
@@ -316,7 +349,7 @@ runpy.run_module('hillclimb', run_name='__main__', alter_sys=False)'''
         self.assertEqual(os.listdir('.'), [], 'and makes nothing before it knows')
         said = cmd('start', '--card', 'RTX 4070', '--memory', '32')
         self.assertIn('12 GB read at 504 GB/s', said)
-        self.assertEqual(said.count(' -m hillclimb run '), 3)
+        self.assertEqual(len(set(re.findall(r' -m hillclimb run \S+', said))), 3)
         self.assertIn('UD-IQ2_XXS -c 16384 --prompt-hints off -np 1 --no-mmproj --lazy-mode off --load-mode none --fit-target 256\n', cmd('pick', '--why'), 'the line that was played: without its last word it wrote a third, and with room for four chats another one half')
         self.assertIn('pick --why', said, 'the long words stand behind one more word')
         self.assertIn('8 of 10 inside', cmd('pick', '--why'))
@@ -499,6 +532,89 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_
         r = cmd('run', n, '--card', 'a card of nobody')
         self.assertIn('no card is called', r.stderr)
 
+    def test_an_arc_card_takes_the_sycl_build_and_never_fails_for_it(self):
+        # 2026-12-29: SYCL wrote 1.2 to 3.1 times what Vulkan did, and needs files most computers lack: what is missing is said in a line and Vulkan goes on
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.d)
+        play = '''import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+if '--help' in sys.argv: sys.exit(print('--moe-cache-fit'))
+if '--list-devices' in sys.argv: sys.exit(print('Available devices:\\n  %s0: Intel(R) Arc(TM) Pro B60 Graphics (24480 MiB, 24000 MiB free)'))
+if os.path.exists('broken') and '%s' == 'SYCL': sys.exit('it breaks')
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def out(self, x):
+        self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(x).encode())
+    def do_GET(self): self.out({})
+    def do_POST(self):
+        self.rfile.read(int(self.headers['Content-Length']))
+        slow = 1
+        if '%s' == 'SYCL':
+            H.n = getattr(H, 'n', 0) + 1
+            if os.path.exists('grows'):
+                n = int(open('grows').read()); first = H.n in (4, 5, 6)
+                if first or n == 2:
+                    slow = 8
+                    with open(os.environ['SYCL_CACHE_DIR'] + '/k', 'a') as f: f.write('more')
+            elif H.n == 5 and not os.path.exists(os.environ['SYCL_CACHE_DIR']):
+                os.makedirs(os.environ['SYCL_CACHE_DIR']); slow = 2
+                with open(os.environ['SYCL_CACHE_DIR'] + '/k', 'w') as f: f.write('kernel')
+        self.out({'choices': [{'message': {'content': 'So.'}}], 'timings': {'predicted_n': 200, 'predicted_ms': slow * 2e5 / %d, 'predicted_per_second': %d}})
+HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_forever()
+'''
+        for folder, name, v in (('llama.cpp', 'Vulkan', 40), ('llama.cpp-sycl/bin', 'SYCL', 80)):
+            os.makedirs(folder)
+            with open(folder + '/llama-server', 'w') as f:
+                f.write('#!%s\n' % sys.executable + play % (name, name, name, v, v))
+            os.chmod(f.name, 0o755)
+        env = dict(os.environ, PYTHONPATH=os.path.dirname(HERE), HOME=self.d, LD_LIBRARY_PATH='', ONEAPI_ROOT=self.d)
+        run = lambda *a: subprocess.run([sys.executable, '-B', '-m', 'hillclimb', 'run', 'qwen3-8b-q4-k-m', '--card', 'Arc Pro B60', '--memory', '64', *a], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=120)
+        r = run()
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertRegex(r.stdout, r'needs Intel.s run-time, once: python3 -m pip install --prefix llama.cpp-sycl/intel .*Until then: Vulkan', 'one line, and on it goes')
+        self.assertIn('It wrote 40 tok/s', r.stdout)
+        os.makedirs('llama.cpp-sycl/intel/lib')
+        for x in ('libsycl.so.9', 'libze_loader.so.1'):
+            open('llama.cpp-sycl/intel/lib/' + x, 'w').close()
+        r = run()
+        self.assertLess(r.stdout.index('This first start with SYCL takes long'), r.stdout.index('Ready:'), 'said before it begins')
+        self.assertIn('It wrote 80 tok/s', r.stdout, r.stderr)
+        self.assertIn('so its speed does not count', r.stdout, 'a first start built kernels in the middle of its second answer and 58 was kept in place of 86')
+        self.assertIn('--what "with SYCL"', r.stdout)
+        self.assertNotIn('takes long', run().stdout, 'its kernels are kept')
+        self.assertIn('It wrote 40 tok/s', run('--vulkan').stdout)
+        for n in '12':   # kernels in three answers in a row, of the first question and then of both: the third was said not to count, and counted
+            with open('grows', 'w') as f:
+                f.write(n)
+            r = run()
+            self.assertIn('neither did that of the two before it', r.stdout, r.stderr)
+            self.assertIn('It wrote 80 tok/s' if n == '1' else 'It wrote 40 tok/s', r.stdout, r.stderr)
+            self.assertNotIn('It wrote 10', r.stdout)
+        os.remove('grows')
+        open('broken', 'w').close()
+        r = run()
+        self.assertIn('With SYCL it did not go', r.stdout)
+        self.assertIn('It wrote 40 tok/s', r.stdout, r.stderr)
+        self.assertEqual(r.returncode, 0)
+
+    def test_a_llama_cpp_that_is_not_the_published_file_is_not_unpacked(self):
+        from . import play
+        good, name = io.BytesIO(), 'llama-b9-bin-ubuntu-sycl-fp16-x64.tar.gz'
+        with tarfile.open(fileobj=good, mode='w:gz') as t:
+            x = tarfile.TarInfo('llama-b9/llama-server')
+            t.addfile(x, io.BytesIO(b''))
+        for sha, ok in ((hashlib.sha256(good.getvalue()).hexdigest(), True), ('0' * 64, False), (None, False)):
+            def get(url, path, sha=sha):
+                with open(path, 'wb') as f:
+                    f.write(json.dumps([{'assets': [{'browser_download_url': 'https://x/' + name, 'digest': sha and 'sha256:' + sha}]}]).encode() if url == first.LIST else good.getvalue())
+            folder = os.path.join(self.d, str(sha))
+            with mock.patch.object(play, 'get', get), mock.patch.object(first.platform, 'system', lambda: 'Linux'), mock.patch.object(first.platform, 'machine', lambda: 'x86_64'), mock.patch.object(play, 'say', lambda x: None):
+                if ok:
+                    play.bring({'maker': 'intel', 'gb': 32}, folder, True)
+                else:
+                    self.assertRaisesRegex(record.Refused, 'not the file its project published', play.bring, {'maker': 'intel', 'gb': 32}, folder, True)
+            self.assertEqual(os.listdir(folder), ['llama-server'] if ok else [])
+
     def test_one_command_brings_the_right_llama_cpp(self):
         # the names of the files of release b13723; each command was run on 2026-12-26: Linux and Mac to the version it ends with, Windows in PowerShell 7 up to there
         names = ['cudart-llama-b9-bin-ubuntu-cuda-12.8-x64.tar.gz', 'cudart-llama-b9-bin-ubuntu-cuda-13.1-x64.tar.gz', 'cudart-llama-bin-win-cuda-12.4-x64.zip', 'llama-b9-bin-macos-arm64.tar.gz', 'llama-b9-bin-ubuntu-arm64.tar.gz',
@@ -580,7 +696,7 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_
             return re.sub(r'\s{2,}\(.*$', '', got[0])
         said = run(line(run('python3 -m hillclimb start --card "%s"' % card[0], 2), 'start')) if len(card) == 1 else run('python3 -m hillclimb start --card "%s" --memory %s' % card)
         html = lambda: read(os.path.join(there, 'my-record', 'hillclimb.html'))
-        self.assertEqual(said.count(' -m hillclimb run '), 3)
+        self.assertEqual(len(set(re.findall(r' -m hillclimb run \S+', said))), 3)
         skills = run(line(said, 'skills'))
         self.assertIn('written: ' + os.path.join(self.d, '.' + agents.program('Claude Code'), 'skills', 'hillclimb'), skills)
         self.assertNotIn('written', run('python3 -m hillclimb skills'), 'what is there stays')

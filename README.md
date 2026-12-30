@@ -14,7 +14,7 @@ It is Python 3 alone, nothing to install. It names three models, each with its l
 
     python3 -m hillclimb run gemma-4-e4b-ud-q4-k-xl
 
-That fetches the model and, once, llama.cpp, the program that runs it, starts it, asks it two questions, says how fast it wrote (tok/s: tokens a second, a token being a short word or a piece of one), and stops it. Stopped half way, it goes on where it was; `--stay` keeps
+That fetches the model and, once, llama.cpp, the program that runs it, starts it, asks it two questions, says how fast it wrote (tok/s: tokens a second, a token being a short word or a piece of one), and stops it. Stopped half way, it goes on where it was (on an Arc card it takes the quicker SYCL build of llama.cpp and says what that needs, or goes on with Vulkan); `--stay` keeps
 it open for a chat in your browser. It ends with the line that keeps your number, one like the first of these; give it, and ask what to try next:
 
     python3 -m hillclimb add 41.5 tok/s --job "one chat" --file gemma-4-e4b-ud-q4-k-xl --proof "the log of the run"

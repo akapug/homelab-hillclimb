@@ -486,16 +486,22 @@ def told(a, card, memory, say, whose='', n=3, d=None, why=False):
         return out + now + ['No model of the list fits here. With more memory: %spick --memory 64' % say]
     quick = max(rows, key=pace)
     out += used(a, card, memory, d, say) + [x for x in [moved(shifts, a and sum(a.ours(r) for r in a.rows['runs'].values()) == 1)] if x] + ['For one chat, start with %s%s' % (
-        lead['model']['name'], '' if pace(quick) < 1.2 * pace(lead) else ', %s. If speed is what you want, take %s' % ('which you measured' if lead['run'] else 'which most people fetch', quick['model']['name'])) + '. How good the answers are is not judged here:']
+        lead['model']['name'], '' if pace(quick) < 1.2 * pace(lead) else ', %s. If speed is what you want, take %s' % ('which you measured' if lead['run'] else 'which most people fetch', quick['model']['name'])) + '. How good the answers are is not judged here.']
+    least = min(rows, key=whole)   # a wide guess before 17 GB made a stranger leave; the small one that somebody measured stood last (2026-12-29)
+    if whole(least) < whole(lead) / 2:
+        out.append('Least to fetch: number %d, %s, %.2g GB%s.' % (rows.index(least) + 1, least['model']['name'], whole(least), '; its speed was measured on such a card' if least.get('seen') and not least['run'] else ''))
+        out.append('   %srun %s' % (say, least['file']['id']))
     many = crowds(a, card)
     for i, p in enumerate(rows):
         out += ['', '%d. %s, %s: %s%s' % (i + 1, p['model']['name'], p['file']['name'], speed(p), '; ' + ran(many[p['file']['id']]) if p['file']['id'] in many else ''), '   %s; licence: %s; https://huggingface.co/%s' % (lies(p, card), p['model']['licence'], p['model']['repo']),
                 '   %srun %s' % (say, p['file']['id'])] + ['   by hand: ' + line(p, memory)] * why
+    if arc(card):
+        out += ['', "These speeds are of llama.cpp's Vulkan build. run takes its SYCL build where Intel's run-time is, or says the line that brings it: %s. --vulkan leaves it out." % sycl_said(d)]
     p = next((p for p in rows if not p['run']), rows[0])
     keep = '%sadd NUMBER tok/s --job "one chat" --file %s --proof "what llama-server printed"' % (say, p['file']['id'])
     if not why:
-        return out + ['', 'run does all of it: fetches llama.cpp once and the model, starts it, asks it two questions, says how fast it wrote, gives the line that keeps the number, and stops it. ' + waits(lead) + (' All %d of them are %.0f GB to fetch, the smallest is %s with %.2g GB.' % (len(rows), sum(whole(p) for p in rows), min(rows, key=whole)['model']['name'], whole(min(rows, key=whole))) if len(rows) > 1 else ''),
-                      'Stopped half way, the same line goes on where it was. With --stay it stays open for a chat in your browser.', 'Did you run the model without this program? Then add the speed it printed yourself:', '   ' + keep] + guessed(a, rows, card, memory, say) + now + ['By hand, why these models and how sure this is: %spick --why' % say]
+        return out + ['', 'With --stay at its end a line leaves the model open for a chat in your browser.', 'run does all of it: fetches llama.cpp once and the model, starts it, asks it two questions, says how fast it wrote, gives the line that keeps the number, and stops it. ' + waits(lead) + (' All %d of them are %.0f GB to fetch.' % (len(rows), sum(whole(p) for p in rows)) if len(rows) > 1 else ''),
+                      'Stopped half way, the same line goes on where it was.', 'Did you run the model without this program? Then add the speed it printed yourself:', '   ' + keep] + guessed(a, rows, card, memory, say) + now + ['By hand, why these models and how sure this is: %spick --why' % say]
     return out + [''] + guessed(a, rows, card, memory, say) + now + ['By hand. 1. Once: fetch llama.cpp, whose llama-server runs the model. This takes the files for this computer into a folder llama.cpp and lets this terminal find them; it ends with a version:', '   ' + fetch(card),
                   '   Or: %s, %s Another terminal needs the PATH part again.' % (d['engine'], engine_file(card)),
                   '2. Give a line from above. When it prints "listening on" and an address, open that in your browser: there is the chat. Some models think first, and the answer comes after that. Ctrl+C stops it; do so when you are done, for it has no password and any web page open in your browser could ask it too. The models stay in .cache/huggingface in your home folder; delete them there.',
@@ -544,11 +550,29 @@ def engine_file(card, system=None, machine=None):
 LIST = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=9'   # nine: the files of the newest are often not made yet
 
 
-def asset(card, system=None, machine=None):
+def arc(card, system=None, machine=None):
+    """whether llama.cpp's SYCL build is for this card and system: an Arc card in a PC"""
+    return card.get('maker') == 'intel' and bool(card.get('gb')) and (system or platform.system()) in ('Linux', 'Windows') and not re.match(r'(?i)arm|aarch', machine or platform.machine())
+
+
+def sycl_said(d):
+    g = d['law']['sycl']
+    return 'on an Arc card of 32 GB SYCL wrote %.3g to %.3g times as much, %d models' % (g['least'], g['most'], g['n'])
+
+
+def quicker(p, d):
+    """the same answer where SYCL runs it: every speed of the list is of Vulkan on an Arc. One's own run stays what it was"""
+    x = d['law']['sycl']['middle']
+    return p if p['run'] else dict({k: v for k, v in p.items() if k != 'seen'}, **{k: p[k] * x for k in ('value', 'low', 'high')})
+
+
+def asset(card, system=None, machine=None, sycl=False):
     """the files of llama.cpp for this system and card -> (what their names end in, how many there are)"""
     system, arm = system or platform.system(), 'arm64' if re.match(r'(?i)arm|aarch', machine or platform.machine()) else 'x64'
     nvidia, apple = card.get('maker') == 'nvidia' and arm == 'x64', system == 'Darwin' or card.get('maker') == 'apple'
     kind, two = 'cuda-12' if nvidia else 'vulkan' if card.get('gb') else '', 2 if nvidia else 1   # two: the files of CUDA come beside it
+    if sycl:
+        return 'bin-win-sycl-x64.zip$' if system == 'Windows' else 'bin-ubuntu-sycl-fp16-x64.tar.gz', 1
     if system == 'Windows' and not apple:
         return 'bin-win-%s.*%s.zip$' % (kind or 'cpu', arm), two
     return 'bin-%s.tar.gz' % ('macos-arm64' if apple else 'ubuntu-%s%s' % (kind + '[^"]*' if nvidia else kind + '-' if kind else '', arm)), two
@@ -613,7 +637,7 @@ def effect(a, r, card, memory, say, d=None):
     best = learned(a, card, memory, d)[0].get(i) if i in on_list(d) else next((x for x, _, _ in loose(a, card, memory, d) if (x.get('model'), x['gb']) == (r.get('model'), r['gb'])), r)
     if best and best['id'] != r['id']:
         return ['Kept. The forecast leans on the best run of this file, %.3g tok/s.' % best['value']]
-    return ['It wrote %.2g times what was worked out for it%s. That corrects the forecast for the %s: %s. Whole:' % (times, ' (with drafts? Then say so: drafts=1)' if times > 1.4 else '', card['name'] if card.get('gb') else 'processor', '; '.join('%s %s' % (x, to) for x, to in corrected(a, card, memory, d))),
+    return ['It wrote %.2g times what was worked out for it%s. That corrects the forecast for the %s: %s. Whole:' % (times, ', which is of Vulkan' if 'SYCL' in str(r.get('what')) else ' (with drafts? Then say so: drafts=1)' if times > 1.4 else '', card['name'] if card.get('gb') else 'processor', '; '.join('%s %s' % (x, to) for x, to in corrected(a, card, memory, d))),
             '  %spick%s' % (say, '' if mine(a)['kind'] == card['kind'] else ' --card "%s"' % card['name'])]
 
 
@@ -715,7 +739,7 @@ def every(a):
             every_.append(got if any(x != got[0] for x in got) else got[:1])
         out.append([c['kind'], c['name'], c.get('shared') or c['gb'], c.get('maker') or '', every_, int(mine_ is not None)])
     return {'memory': GB, 'taken': TAKEN, 'cores': CORES, 'between': between(d), 'cards': out, 'rows': rows, 'tokens': TOKENS, 'engine': d['engine'], 'fetch': {m: [fetch({'maker': m, 'gb': 1}, 'Linux', 'x64'), fetch({'maker': m, 'gb': 1}, 'Windows', 'x64')] if m != 'apple' else [fetch({'maker': m}, 'Darwin')] for m in ('nvidia', 'amd', 'intel', 'apple')},
-            'thinks': {m['name']: x for m in d['models'] for x in thinkers([m])}, 'checked': d['reach']['cached']['n'], 'none': [fetch(NONE, s, 'x64') for s in ('Linux', 'Windows')], 'sure': {m: [far_off(d, k, {'gb': 1, 'maker': m}) for k in ('whole', 'beside', 'cached')] for m in ('', *engine.MAKERS)}, 'wrong': {m: maker_said(d, m) for m in engine.MAKERS if maker_said(d, m)}, 'right': {m: held_said(d, m) for m in engine.MAKERS if held_said(d, m)}, 'beside': beside_said(d), 'reads': fits.SLOW, 'hints': HINTS, 'table': TABLE, 'loaded': HUGE, 'one': ONE, 'moe': MOE, 'changes': changes(a),
+            'thinks': {m['name']: x for m in d['models'] for x in thinkers([m])}, 'checked': d['reach']['cached']['n'], 'none': [fetch(NONE, s, 'x64') for s in ('Linux', 'Windows')], 'sure': {m: [far_off(d, k, {'gb': 1, 'maker': m}) for k in ('whole', 'beside', 'cached')] for m in ('', *engine.MAKERS)}, 'wrong': {m: maker_said(d, m) for m in engine.MAKERS if maker_said(d, m)}, 'right': {m: held_said(d, m) for m in engine.MAKERS if held_said(d, m)}, 'beside': beside_said(d), 'sycl': "These speeds are of llama.cpp's Vulkan build. With its SYCL build it is quicker (%s): the run of the program takes it by itself." % sycl_said(d), 'reads': fits.SLOW, 'hints': HINTS, 'table': TABLE, 'loaded': HUGE, 'one': ONE, 'moe': MOE, 'changes': changes(a),
             'files': [[m['name'], m['repo'], f['name'], f['id'], round(f['always'] + f['picked'], 1), int(bool(m.get('pictures'))), m['licence'], round(f.get('table') or 0, 1), line({'model': m, 'file': f, 'z': {'off': 0}}, {}), int(bool(m.get('thinks')))] for m, f in on_list(d).values()]}
 
 

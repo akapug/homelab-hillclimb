@@ -27,7 +27,8 @@ ABOUT = """Homelab Hillclimb. The loop: record what you measured, predict before
   pick [--card C] [--memory GB] [--context TOKENS] [--agents N]
                                    the three models to begin with on a card, the file, about how fast, and the line that starts it; your runs correct it
   run [FILE|MODEL] [--stay]        does the first line of pick, or the one named, from nothing to a number: fetches llama.cpp and the model, starts it, asks it two
-                                   questions and says how fast it wrote. Stopped half way it goes on where it was. --with "WORDS" adds to its line
+                                   questions and says how fast it wrote. Stopped half way it goes on where it was. --with "WORDS" adds to its line,
+                                   --vulkan leaves out the SYCL build on an Arc card
   best | next | last | closed      the four questions; --card KIND --goal GOAL narrow them, --json for programs
   fits --card C --model M          before you buy or fetch: which file, how fast, for how many, how sure. C: a card of your record, one that shops
                                    know ("RTX 4090"), GBxGB/s (24x1008) or none, or two of them, "RTX 3090, GTX 1080 Ti"; --memory GB, --cards 2, --boxes 2.
@@ -46,7 +47,9 @@ ABOUT = """Homelab Hillclimb. The loop: record what you measured, predict before
   score ID --measured N --proof TEXT        its result, once; close does it when the unit is the same. --missed "why": outside its range
   forecasts                        how far off the forecasts were, for each kind of change, and which still wait
   close ID --verdict V --plain LINE --why TEXT --proof TEXT        a change ends: kept, closed or noted, with its numbers:
-        --job J --agents N --before X --after Y --unit U [--card C], or --no-number REASON
+        --job J --agents N --before X --after Y --unit U [--card C], or --gain "+5 % [2, 8]", or --no-number REASON
+  close "WHAT WAS CHANGED" --goal G --means M ...      the same for a change nobody wrote down before it ran: one line does it all;
+        --said "+3 % [1, 5]" what was forecast, --back TEXT the way back
   act ID LINE [--who W --by DAY]   say what to do in an open try or plan step, the act first: "Put speech on the second card";
                                    what somebody holds for this week stands first in next
   plain ID LINE                    give an older change its plain line: what changed and what it gave, 15 words at most
@@ -301,11 +304,17 @@ def main(argv=None):
     p.add_argument('--proof')
     p.add_argument('--missed', help='for a result outside its range: the cause, in one line')
     p = sub.add_parser('close')
-    p.add_argument('id')
+    p.add_argument('id', metavar='ID_OR_WORDS', help='the line that ends; or, for a change nobody wrote down before it ran, what was changed, in your words')
     p.add_argument('--verdict', choices=('kept', 'closed', 'noted'), required=True)
     p.add_argument('--why', required=True)
     p.add_argument('--proof', required=True)
-    p.add_argument('--gain', help='X:TEXT, 1.15:612 to 704 tok/s; default: --after against --before')
+    p.add_argument('--gain', help='its result where no --before and --after are at hand, with its range: "+1.4 %% [-0.3, 3.1]", more is better; or X:TEXT, 1.15:612 to 704 tok/s')
+    p.add_argument('--said', help='what was forecast before it ran, as --gain says it: "+3 %% [1, 5]"')
+    p.add_argument('--back', help='the way back: how it is undone')
+    p.add_argument('--goal', help='for a change in words: what it was for')
+    p.add_argument('--means', help='for a change in words: what was changed')
+    p.add_argument('--model', help='for a change in words: the model it ran with')
+    p.add_argument('--on-paper', action='store_true', help='for a change in words: its number was worked out, nothing ran')
     p.add_argument('--plain', help='what changed and what it gave, 15 words at most; needed once')
     p.add_argument('--job', help='the work it was measured on; a job of the record, so runs can be compared')
     p.add_argument('--agents', type=int, default=1)
@@ -345,6 +354,7 @@ def main(argv=None):
     p.add_argument('--with', dest='more', default='', metavar='WORDS', help='added to the line of llama-server, "-ctk q8_0"')
     p.add_argument('--stay', action='store_true', help='keep it open afterwards, for a chat in the browser')
     p.add_argument('--fetch', action='store_true', help='bring the newest llama.cpp first')
+    p.add_argument('--vulkan', action='store_true', help='on an Arc card: the Vulkan build of llama.cpp, not its SYCL build')
     p.add_argument('--card')
     p.add_argument('--memory', type=float)
     p.add_argument('--memory-speed', type=float)
@@ -424,6 +434,8 @@ def run(o):
         print('Then tell your agent, %s: "Climb with me, by the hillclimb skill. Hillclimb is in %s"' % (', '.join(n for n, _ in got), os.path.dirname(os.path.dirname(agents.HERE))))
         return 0
     root = o.atlas or nearest()
+    if o.cmd == 'add' and climbs.number(o.value) is None and len(o.value.split()) > 1:
+        raise record.Refused('add takes a number, or the name of a climb. A change you made and measured is one line too:\n  %sclose %s --verdict kept|closed|noted --plain "what changed and what it gave" --gain "+5 %% [2, 8]" --why "why it is so" --proof "where it can be checked"' % (SAY, shlex.quote(o.value)))
     if o.cmd in ('climb', 'climbs', 'act') or o.cmd == 'add' and climbs.number(o.value) is None:
         at = climbs.home(root)
         if o.cmd == 'climbs':
@@ -569,20 +581,35 @@ def run(o):
         print(scored(a, f, o.measured, o.proof, o.missed))
         return 0
     if o.cmd == 'close':
-        noun, r = a.find(o.id)
+        words = len(o.id.split()) > 1
+        noun, r = ('levers', finished(o, a)) if words else a.find(o.id)
         if noun != 'levers':
             raise record.Refused('%s is a line of %s; only a change is closed' % (r['id'], noun))
+        if not words and (o.goal or o.means or o.model or o.on_paper):
+            raise record.Refused('--goal, --means, --model and --on-paper are for a change in words; %s has them' % r['id'])
+        came, thought = percent('--gain', o.gain), percent('--said', o.said)
         number = measured(o, a, r)
-        loose = '' if number or o.no_number else ' Measured: %s to %s%s%s.' % (num(o.before), num(o.after), '' if o.unit == '%' else ' ', o.unit)
-        new = dict(r, state=o.verdict, why=o.why + (' No number: ' + o.no_number if o.no_number else loose), when=record.today(), proof=(r.get('proof') or []) + [{'text': o.proof}], plain=o.plain or r.get('plain'))
+        loose = '' if number or o.no_number or o.before is None else ' Measured: %s to %s%s%s.' % (num(o.before), num(o.after), '' if o.unit == '%' else ' ', o.unit)
+        new = dict(r, state=o.verdict, why=o.why + (' No number: ' + o.no_number if o.no_number else loose) + (' Way back: %s.' % o.back.rstrip('.') if o.back else ''), when=record.today(), proof=(r.get('proof') or []) + [{'text': o.proof}], plain=o.plain or r.get('plain'))
         new.pop('word', None)
-        if o.gain:
+        if o.gain and o.verdict != 'kept':   # a gain is what a kept change brought; what another one measured stands in its words
+            new['why'] += ' %s: %s.' % ('Worked out' if r.get('label') == 'DERIVED' else 'Measured', o.gain)
+        elif came:
+            new['gain'] = {'x': round(1 + came[0] / 100, 4), 'text': o.gain}
+        elif o.gain:
             x, _, text = o.gain.partition(':')
             new['gain'] = {'x': float(x), 'text': text}
-        a.append('levers', dict(new, proof=new['proof'][-1:]) if a.meta.get('reader') else new)
+        if words:
+            del new['id']
+        r = dict(r, id=a.append('levers', dict(new, proof=new['proof'][-1:]) if a.meta.get('reader') else new)['id'])
         if number:
-            a.append('runs', number)
+            a.append('runs', dict(number, lever=r['id'], id='%s/r-%s' % (a.name, record.short_id(r['id'], o.job, o.agents, record.today()))))
         print('%s: %s' % (r['id'], o.verdict))
+        if thought:
+            v, low, high = thought
+            got = came[0] if came else result({'unit': '% change', 'job': number['job'], 'agents': number['agents']}, number, []) if number else None
+            f = a.append('forecasts', dict({'when': record.today(), 'lever': r['id'], 'what': new.get('plain') or r['what'], 'value': v, 'low': low, 'high': high, 'unit': '% change', 'means': r.get('means'), 'proof': [{'text': 'said before it ran, written down after: ' + o.proof}]}, **({'job': o.job, 'agents': o.agents} if o.job else {})))
+            print(scored(a, f, got, o.proof) if got is not None else 'its forecast waits: %sscore %s --measured N --proof TEXT' % (SAY, f['id'].split('/')[-1]))
         if loose:
             print('Its numbers stand in its words. With --job "the work it was measured on" they are a line of their own, to compare others with.')
         said = [f for f in a.rows['forecasts'].values() if f.get('lever') == r['id']]
@@ -636,6 +663,45 @@ def said(f):
     return '%s %s [%s to %s]' % (num(f['value']), {'x': 'times'}.get(f['unit'], f['unit']), num(f['low']), num(f['high']))
 
 
+def percent(name, text):
+    """"+1.4 % [-0.3, 3.1]" -> (1.4, -0.3, 3.1); without a range the number alone stands three times; None when it is written another way"""
+    n = r'([+-]?\d+(?:\.\d+)?)'
+    got = re.match(n + r'\s*%(?:\s*\[\s*' + n + r'\s*(?:,|to)\s*' + n + r'\s*\])?$', str(text or '').strip())
+    if not got:
+        if text and (name == '--said' or not re.match(r'\d+(\.\d+)?:.', text)):
+            raise record.Refused('%s: "+1.4 %% [-0.3, 3.1]", the lowest and the highest in the brackets%s' % (name, '' if name == '--said' else '; or X:TEXT, 1.15:612 to 704 tok/s'))
+        return None
+    v, low, high = float(got[1]), *(float(x) if x else float(got[1]) for x in got.groups()[1:])
+    if name == '--said' and got[2] is None or not low <= v <= high:
+        raise record.Refused('%s: a number inside its range, "+3 %% [1, 5]"' % name)
+    return v, low, high
+
+
+def finished(o, a):
+    """the line of a change that ran before anybody wrote it down: what a person cannot leave out is asked for in one answer"""
+    old = next((r for r in a.rows['levers'].values() if a.ours(r) and str(r['what']).strip().lower() == o.id.strip().lower()), None)
+    if old:
+        raise record.Refused('that change stands already: close %s' % old['id'].split('/')[-1])
+    lack = ['--goal ' + '|'.join(a.goals)] * (not o.goal) + ['--means ' + '|'.join(a.means)] * (not o.means) + ['--plain "what changed and what it gave, 15 words at most"'] * (not o.plain) + ['--model NAME'] * bool(a.meta.get('reader') and not o.model)
+    if lack:
+        raise record.Refused('a change nobody wrote down before it ran needs also:\n  ' + '\n  '.join(lack))
+    row = {'what': o.id, 'goal': goal_of(a, o.goal) if hard(a) or a.meta.get('reader') else o.goal, 'means': o.means, 'plain': o.plain}
+    if o.on_paper:
+        if o.said or o.job:
+            raise record.Refused('--on-paper: nothing ran, so there is no --job, and no --said that it could answer')
+        row['label'] = 'DERIVED'
+    if o.model:
+        row['model'] = o.model
+    if o.card:
+        got = named(a, o.card)
+        if not got:
+            raise record.Refused('--card: one of ' + ', '.join(sorted(c['id'].split('/')[-1] for c in a.rows['cards'].values() if a.ours(c))))
+        row['cards'] = [got[0]['kind']]
+        if got[0].get('box'):
+            row['box'] = got[0]['box']
+    return dict(fill(a, 'levers', row), id='%s/new' % a.name)
+
+
 def scored(a, f, value, proof, missed=None):
     row = dict(f, measured=value, scored=record.today(), proof=(f.get('proof') or []) + [{'text': proof}])
     if missed and engine.held(row):
@@ -678,11 +744,13 @@ def measured(o, a, r):
     """the run line a closing lever brings, checked before anything is written; None with --no-number"""
     if o.no_number:
         return None
+    if o.gain and o.before is None and o.after is None:
+        return None
     lack = [k for k in ('before', 'after', 'unit') if getattr(o, k) is None]
     if not lack and not o.job:   # a number without the work it was measured on is told in the words; it is no line that can be compared
         return None
     if lack:
-        raise record.Refused('a change ends with its numbers: --%s, or --no-number with the reason' % ', --'.join(lack))
+        raise record.Refused('a change ends with its numbers: --%s; or --gain "+1.4 %% [-0.3, 3.1]", or --no-number with the reason' % ', --'.join(lack))
     here = [c['id'] for c in named(a, o.card)] if o.card else [c['id'] for c in a.rows['cards'].values() if a.ours(c) and c['kind'] in engine.cards_of(r)]
     if not here and not o.card:   # the try names no card: the one its job was measured on
         here = [x['card'] for x in a.rows['runs'].values() if a.ours(x) and x.get('job') == o.job][-1:]
@@ -989,9 +1057,9 @@ def play_one(o, a):
     if not p or any(f['id'] == o.name for f in (m or {}).get('files', ())) and p['file']['id'] != o.name:
         raise record.Refused('%s does not fit here now. %spick says what does' % (o.name or 'any model of the list', SAY))
     print('\n'.join(first.right_now(card, SAY, memory, [p])), flush=True)
-    again = SAY + 'run %s%s%s' % (p['file']['id'], ' --card %s' % shlex.quote(o.card) if o.card else '', ' --with "%s"' % o.more if o.more else '')
+    again = SAY + 'run %s%s%s' % (p['file']['id'], ' --card %s' % shlex.quote(o.card) if o.card else '', ' --with "%s"' % o.more if o.more else '') + ' --vulkan' * o.vulkan
     try:
-        return play.play(a, p, card, memory, again, (fits._solo(a) or ['one chat'])[0], o.more, o.fetch, o.stay)
+        return play.play(a, p, card, memory, again, (fits._solo(a) or ['one chat'])[0], o.more, o.fetch, o.stay, o.vulkan)
     except KeyboardInterrupt:
         print('\nStopped. The same line goes on from here: ' + again)
         return 130
@@ -1044,7 +1112,7 @@ def start(o):
             name_it = '%srecord cards name="ITS NAME"' % SAY
             if here.get('kind') != 'none':
                 count = [c['name'] for c in every]
-                print('Found in this computer: %s.%s' % (', '.join(('%d times ' % count.count(x) if count.count(x) > 1 else '') + x for x in dict.fromkeys(count)), '' if rest else ' To measure another one: %sstart another-computer --card "RTX 4090"' % SAY))
+                print('Found in this computer: %s.%s' % (', '.join(('%d times ' % count.count(x) if count.count(x) > 1 else '') + x for x in dict.fromkeys(count)), (' The answer is for one %s alone.' % name if count.count(name) > 1 else '') + ('' if rest else ' To measure another one: %sstart another-computer --card "RTX 4090"' % SAY)))
             elif here.pop('blind', 0):
                 print('I cannot look at the hardware from here, as in a container. If there is a graphics card, name it: %s\nUntil then the answer is for the processor alone, %s.' % (name_it, name))
             else:

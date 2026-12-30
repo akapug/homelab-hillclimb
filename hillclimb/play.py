@@ -1,5 +1,8 @@
 """One model of the list from nothing to a number: fetches llama.cpp and the model, starts it, asks it two questions as a person would in a chat, says how fast it wrote and
 gives the line that keeps the number. Stopped half way it goes on where it was. Python alone, the same steps on every system; what was never played on one is said (UNTRIED)."""
+import ctypes.util
+import glob
+import hashlib
 import json
 import os
 import platform
@@ -11,6 +14,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -19,8 +23,13 @@ import zipfile
 from . import first, record
 
 ASKS = ('Explain to a grown-up in about 200 words how a bicycle stays upright.', 'Now say the same to a child of six, in about 100 words.')
+WAKES = tuple('Here are notes. ' + ' '.join('Note %d: the pump in hall %d ran for %d hours and was then cleaned by the night shift.' % (i, i % 17, i % 23) for i in range(n)) + ' What are they about?' for n in (1, 9, 60))   # about 40, 230 and 1500 tokens: SYCL builds other kernels for a longer question
 TOKENS = 300, 2000   # an answer may be so long: at least enough to read a speed off, and as much as is written in half a minute, for some models think first
 PATIENCE = 900    # seconds with nothing fetched and nothing answered: longer than any start seen
+BUILDING = 3600   # the same while SYCL builds its kernels: ten minutes with eight threads (2026-12-29), and a computer may have two
+SYCL = 'llama.cpp-sycl'   # bin: the build; kernels: what it built for this card, kept for every later start; intel: where the line of NEEDS puts Intel's run-time
+NEEDS = 'python3 -m pip install --prefix %s/intel dpcpp-cpp-rt onemkl-sycl-blas onednn' % SYCL   # played on Debian, 2026-12-29: 0.8 GB to fetch, 2.7 GB on the disk. With --target pip leaves the libraries out
+DRIVER = 'sudo apt install libze1 libze-intel-gpu1'
 UNTRIED = {'Windows': 'Hillclimb was never tried on a Windows computer: this is written for it and not played there. The commands of "pick --why" do the same by hand.'}
 # what llama-server says when it stops, and what then
 STOPS = ((r'(invalid|unknown) argument', 'This llama.cpp does not know a word of the line: it is too old, or the word was taken out. Give the same line with --fetch: that brings the newest one.'),
@@ -60,6 +69,8 @@ def get(url, path):
                 os.remove(part)
             elif e.code in (401, 404):
                 raise record.Refused('%s is not there (%d)' % (url, e.code))
+            elif e.code in (403, 429) and url == first.LIST:
+                raise record.Refused('GitHub gives no list of the files of llama.cpp now: it answers 60 such questions an hour for one address. Give the same line again in an hour')
         except OSError as e:
             if 'CERTIFICATE' in str(e).upper() and shutil.which('curl'):   # a Python on a Mac that was never given the certificates
                 if subprocess.run(['curl', '-fsSL', '-C', '-', '-o', part, url]).returncode == 0:
@@ -69,22 +80,29 @@ def get(url, path):
     raise record.Refused('%s could not be fetched. Give the same line again later: it goes on where it stopped' % url)
 
 
-def bring(card, folder):
-    """llama.cpp for this system and card, unpacked into the folder"""
-    ends, n = first.asset(card)
+def bring(card, folder, sycl=False):
+    """llama.cpp for this system and card, as its own project published it, unpacked into the folder"""
+    ends, n = first.asset(card, sycl=sycl)
     os.makedirs(folder, exist_ok=True)
     index = os.path.join(folder, 'releases.json')
     get(first.LIST, index)
     with open(index, encoding='utf-8') as f:
-        got = [[x['browser_download_url'] for x in r.get('assets') or [] if re.search(ends, x['browser_download_url'])][:n] for r in json.load(f)]
+        got = [[(x['browser_download_url'], str(x.get('digest') or '')) for x in r.get('assets') or [] if re.search(ends, x['browser_download_url'])][:n] for r in json.load(f)]
     os.remove(index)
     urls = next((g for g in got if len(g) == n), None)
     if not urls:
         raise record.Refused('no llama.cpp for this system and card in its newest releases. By hand: %s' % first.shelf()['engine'])
-    say('Fetching llama.cpp: %s' % ', '.join(u.rsplit('/', 1)[1] for u in urls))
-    for u in urls:
+    say('Fetching llama.cpp: %s' % ', '.join(u.rsplit('/', 1)[1] for u, _ in urls))
+    for u, sha in urls:
         path = os.path.join(folder, u.rsplit('/', 1)[1])
         get(u, path)
+        with open(path, 'rb') as f:
+            h = hashlib.sha256()
+            for x in iter(lambda: f.read(1 << 20), b''):
+                h.update(x)
+        if sha != 'sha256:' + h.hexdigest():
+            os.remove(path)
+            raise record.Refused('%s is not the file its project published: its checksum is another one%s. It is deleted. Give the same line again' % (u, '' if sha else ', or none was given'))
         if path.endswith('.zip'):
             with zipfile.ZipFile(path) as z:
                 z.extractall(folder)
@@ -116,9 +134,35 @@ def server(card, new):
     return p
 
 
-def devices(exe):
+def sycl(card, new):
+    """llama.cpp's own SYCL build for an Arc card -> (llama-server, its environment, the file that says its kernels are built), or None when it cannot run here, with what it needs said in one line"""
+    room, windows = os.path.abspath(SYCL), os.name == 'nt'
+    folder = os.path.join(room, 'bin')
+    exe, env = os.path.join(folder, 'llama-server' + ('.exe' if windows else '')), dict(os.environ, SYCL_CACHE_PERSISTENT='1', SYCL_CACHE_DIR=os.path.join(room, 'kernels'))
+    instead = ' Until then: Vulkan, which is slower (%s).' % first.sycl_said(first.shelf())
+    if not windows:   # the build for Windows brings Intel's run-time along
+        libs = [x for x in (*glob.glob(os.path.join(room, 'intel', 'lib')), *glob.glob(os.path.join(room, 'intel', 'local', 'lib')), *os.environ.get('LD_LIBRARY_PATH', '').split(':'), *glob.glob(os.environ.get('ONEAPI_ROOT', '/opt/intel/oneapi') + '/*/latest/lib')) if x]
+        env['LD_LIBRARY_PATH'] = ':'.join(libs)
+        lacks = [line for name, line in (('sycl', NEEDS), ('ze_loader', DRIVER)) if not ctypes.util.find_library(name) and not any(glob.glob(os.path.join(x, 'lib%s.so.*' % name)) for x in libs)]
+        if lacks:
+            say("For its quicker build, SYCL, llama.cpp needs Intel's run-time, once: %s%s" % (' ; '.join(lacks), instead))
+            return None
+    try:
+        if new or not os.path.exists(exe):
+            shutil.rmtree(folder, ignore_errors=True)
+            bring(card, folder, True)
+        if devices(exe, env):
+            return exe, env, os.path.join(folder, 'built-' + first.fits.word(card['name']))
+        said = "it sees no card. Is Intel's driver for computing there? " + ('' if windows else DRIVER)
+    except (record.Refused, OSError, subprocess.SubprocessError) as e:
+        said = str(e)
+    say("llama.cpp's quicker build, SYCL, does not run here: %s.%s" % (said.strip().rstrip('.'), instead))
+    return None
+
+
+def devices(exe, env=None):
     """the cards llama.cpp can use here, the one with the most room first -> [(its word for one, the card's name, its GB)]"""
-    out = subprocess.run([exe, '--list-devices'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, universal_newlines=True, encoding='utf-8', errors='replace').stdout
+    out = subprocess.run([exe, '--list-devices'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, universal_newlines=True, encoding='utf-8', errors='replace', env=env, timeout=300).stdout
     return [(i, name, int(gb) / 1024) for i, name, gb, _ in sorted(re.findall(r'(?m)^\s+(\w+): (.+?) \((\d+) MiB, (\d+) MiB free', out), key=lambda x: -int(x[3]))]
 
 
@@ -146,9 +190,27 @@ def reply(port, path, body=None, wait=5):
         return json.loads(r.read())
 
 
-def up(proc, port, folder, gb):
-    """waits until it answers, and says what is going on meanwhile; False when it stopped"""
+def asked(port, body, wait, kernels):
+    """one answer of a server that may still build kernels for it: a word every half minute"""
+    got = []
+    def ask():
+        try:
+            got.append(reply(port, '/v1/chat/completions', body, wait))
+        except Exception as e:
+            got.append(e)
+    t, begun = threading.Thread(target=ask, daemon=True), time.monotonic()
+    t.start()
+    while t.join(30) or t.is_alive():
+        say('  still building the kernels for this: %d s, %d MB of them' % (time.monotonic() - begun, size(kernels) >> 20))
+    if isinstance(got[0], Exception):
+        raise got[0]
+    return got[0]
+
+
+def up(proc, port, folder, gb, kernels=None):
+    """waits until it answers, and says what is going on meanwhile; False when it stopped. kernels: the folder that fills while SYCL builds them, at its first start"""
     was = last = size(folder)
+    built = size(kernels) if kernels else 0
     begun = moved = told = time.monotonic()
     while proc.poll() is None:
         try:
@@ -160,14 +222,20 @@ def up(proc, port, folder, gb):
             pass
         time.sleep(1)
         t = time.monotonic()
-        if t - told > 15 or t - told > 3 and told == begun:
+        if kernels and t - told > 30 and size(folder) == last:
+            now = size(kernels)
+            say('  still building the kernels for this card: %d s, %d MB of them' % (t - begun, now >> 20))
+            if now > built:
+                moved = t
+            built, told = now, t
+        elif t - told > 15 and (not kernels or size(folder) > last) or t - told > 3 and told == begun and not kernels:
             n = size(folder)
             if n > last:
                 moved = t
             say('  fetching the model: %.1f GB since the start, %d MB/s; %s' % ((n - was) / 1e9, (n - last) / 1e6 / (t - told), 'the whole is about %.2g GB' % gb if (n - was) / 1e9 < gb else 'the last of it') if n > last else '  reading the model from the disk into memory, %d s; up to 3 minutes' % (t - moved))
             last, told = n, t
-            if t - moved > PATIENCE:
-                raise record.Refused('nothing moved for %d minutes' % (PATIENCE // 60))
+        if t - moved > (BUILDING if kernels else PATIENCE):
+            raise record.Refused('nothing moved for %d minutes' % ((t - moved) // 60))
     return False
 
 
@@ -196,16 +264,27 @@ def left(path):
         pass
 
 
-def play(a, p, card, memory, again, job='one chat', more='', new=False, stay=False):
-    """p: an answer of first.files; again: the line that was given; more: words added to the line of llama-server"""
+def play(a, p, card, memory, again, job='one chat', more='', new=False, stay=False, vulkan=False):
+    """p: an answer of first.files; again: the line that was given; more: words added to the line of llama-server. On an Arc card with SYCL where it runs, and with Vulkan where it does not"""
     if platform.system() in UNTRIED:
         say(UNTRIED[platform.system()])
-    exe, f = server(card, new), p['file']
+    quick = first.arc(card) and not vulkan and sycl(card, new)
+    if quick:
+        try:
+            return once(a, first.quicker(p, first.shelf()), card, memory, again, job, more, stay, *quick)
+        except record.Refused as e:
+            say('With SYCL it did not go: %s\n\nNow the same with Vulkan, which is slower. --vulkan at the end of the line goes there at once.' % e)
+    return once(a, p, card, memory, again, job, more, stay, server(card, new))
+
+
+def once(a, p, card, memory, again, job, more, stay, exe, env=None, built=None):
+    """env, built: the environment of the SYCL build, and the file that says its kernels are built"""
+    f, kernels = p['file'], env['SYCL_CACHE_DIR'] if env and not os.path.exists(built) else None
     line = first.line(p, memory).split()[1:]
     extra = shlex.split(more)
     if '-cmoe' in extra or '--cpu-moe' in extra:   # said by hand what that word works out by itself
         line = [x for x in line if x != '--moe-cache-fit']
-    seen = devices(exe)
+    seen = devices(exe, env)
     if card.get('gb') and not seen:
         raise record.Refused('llama.cpp sees no card here, so it would run on the processor alone and the number would not be of the %s. Is its driver installed? %s --list-devices' % (card['name'], exe))
     mine = [i for i, name, _ in seen if first.fits.word(card['name']) in first.fits.word(name)] or [i for i, _, gb in seen if card.get('gb') and abs(gb / card['gb'] - 1) < .1]   # Vulkan calls the newest Arc cards "Intel(R) Graphics (BMG G31)": then by its size
@@ -221,36 +300,57 @@ def play(a, p, card, memory, again, job='one chat', more='', new=False, stay=Fal
     say('  llama-server ' + ' '.join(line + extra))
     proc, mark, most = None, os.path.join(a.root, 'logs', 'running.json'), int(min(TOKENS[1], max(TOKENS[0], 30 * p['value'])))
     left(mark)
+    if kernels:
+        say("This first start with SYCL takes long: it builds its kernels for this card before it answers, about 10 minutes with 8 threads of a processor, longer with fewer. It keeps them in %s, and every start after this one takes seconds. Not now? Ctrl+C, and the same line with --vulkan." % kernels)
     signal.signal(signal.SIGTERM, signal.default_int_handler)   # told to stop by another program: as with Ctrl+C the server goes too
     try:
         with open(log, 'w', encoding='utf-8') as out:
-            proc = subprocess.Popen([exe, *line, *extra, '--host', '127.0.0.1', '--port', str(port)], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+            proc = subprocess.Popen([exe, *line, *extra, '--host', '127.0.0.1', '--port', str(port)], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
         with open(mark, 'w', encoding='utf-8') as out:
             json.dump([proc.pid, port], out)
-        if not up(proc, port, cache(p['model']['repo']), gb):
+        if not up(proc, port, cache(p['model']['repo']), gb, kernels):
             raise record.Refused('llama-server stopped before it answered:\n' + why(log))
         with open(log, encoding='utf-8', errors='replace') as t:
             if 'nothing is changed' in t.read():
                 say('There was no room on the card for the busy parts after all: it runs as it would without --moe-cache-fit, and slower than said. Nothing for you to do.')
         chat, got = [], []
+        if env:   # questions build kernels too, a longer one others: at a first start the second question waited 150 s without a word and wrote 43 tok/s, at the next start 100 (2026-12-29)
+            say('First three questions of other lengths, not counted: the last kernels are built with them.')
+            try:
+                for ask in WAKES:
+                    asked(port, {'messages': [{'role': 'user', 'content': ask}], 'max_tokens': 32, 'chat_template_kwargs': {'enable_thinking': False}}, BUILDING, env['SYCL_CACHE_DIR'])
+            except Exception as e:
+                raise record.Refused('it did not answer (%s):\n%s' % (e, why(log)))
+            with open(built, 'w', encoding='utf-8') as out:
+                out.write(time.strftime('%Y-%m-%d %H:%M'))
         for i, ask in enumerate(ASKS):
             say('%d. %s' % (i + 1, ask))
             chat.append({'role': 'user', 'content': ask})
-            try:
-                r = reply(port, '/v1/chat/completions', {'messages': chat, 'max_tokens': most, 'chat_template_kwargs': {'enable_thinking': False}}, max(PATIENCE, 4 * most / max(.2, p.get('low') or p['value'])))
-            except OSError as e:
-                raise record.Refused('it did not answer (%s):\n%s' % (e, why(log)))
+            for tries in range(3):
+                body, had = {'messages': chat, 'max_tokens': most, 'chat_template_kwargs': {'enable_thinking': False}}, env and size(env['SYCL_CACHE_DIR'])
+                try:
+                    r = asked(port, body, BUILDING, env['SYCL_CACHE_DIR']) if env else reply(port, '/v1/chat/completions', body, max(PATIENCE, 4 * most / max(.2, p.get('low') or p['value'])))
+                except Exception as e:
+                    raise record.Refused('it did not answer (%s):\n%s' % (e, why(log)))
+                if not env or size(env['SYCL_CACHE_DIR']) == had:
+                    break
+                say('   Kernels were built during this answer, so its speed does not count%s' % (': asked once more.' if tries < 2 else ', and neither did that of the two before it.'))
+            else:   # no answer without a kernel built in it: its words go on in the chat, its speed goes nowhere
+                chat.append({'role': 'assistant', 'content': r['choices'][0]['message'].get('content') or ''})
+                continue
             m, t = r['choices'][0]['message'], r['timings']
             text = ' '.join((m.get('content') or '').split())
             chat.append({'role': 'assistant', 'content': m.get('content') or ''})
             got.append((t['predicted_n'], t['predicted_ms']))
             say('   %s\n   it began after %s s and wrote %d tokens in %s s: %s tok/s%s%s' % ('"%s"' % (text[:150] + ' ...' * (len(text) > 150)) if text else '(it thinks before it answers and was stopped after %d tokens, so there is no answer to read; the speed is the same. --stay lets you chat with it)' % most, first.round2(max(.1, t.get('prompt_ms', 0) / 1e3)), t['predicted_n'], first.round2(t['predicted_ms'] / 1e3), first.round2(t['predicted_per_second']), '; most of them it thought, which nobody reads' if p['model'].get('thinks') and text else '', '. The first answer waits longest, while the rest of the model is read from the disk' if len(got) == 1 and t.get('prompt_ms', 0) > 1e4 else ''))
+        if not got:
+            raise record.Refused('Kernels were built during every answer, so there is no speed to tell. They are kept, and the same line goes quicker the next time.')
         v = float('%.3g' % (1e3 * sum(n for n, _ in got) / sum(ms for _, ms in got)))
-        one, two = (1e3 * n / ms for n, ms in got)
+        one, two = (1e3 * n / ms for n, ms in (got[0], got[-1]))
         say('\nIt wrote %g tok/s. %s' % (v, 'You measured %.3g before.' % p['value'] if p['run'] else 'Said was about %s, likely %s to %s: %s.' % (*(first.round2(p[k]) for k in ('value', 'low', 'high')), 'inside' if p['low'] <= v <= p['high'] else 'outside, we were wrong')))
         if not .75 < two / one < 1.33:
             say('The second answer came %s, %s tok/s after %s.' % ('slower' if two < one else 'quicker', first.round2(two), first.round2(one)))
-        say('Keep it, and the next forecasts lean on it:\n  %sadd %g tok/s --job %s --file %s%s --proof %s' % (first.SAY, v, shlex.quote(job) if job != 'one chat' else '"one chat"', f['id'], ' --what "with %s"' % more if more else '', shlex.quote(log)))
+        say('Keep it, and the next forecasts lean on it:\n  %sadd %g tok/s --job %s --file %s%s --proof %s' % (first.SAY, v, shlex.quote(job) if job != 'one chat' else '"one chat"', f['id'], ' --what "%s"' % ', '.join(x for x in ('with SYCL' if env else 'with Vulkan' if first.arc(card) else '', 'with %s' % more if more else '') if x) if more or first.arc(card) else '', shlex.quote(log)))
         if stay:
             say('\nIt stays open for a chat: http://127.0.0.1:%d in your browser. Ctrl+C here stops it. It has no password, and any page open in your browser could ask it too. Another program that speaks to OpenAI reaches it at http://127.0.0.1:%d/v1. Here it thinks before it answers when it can; --with "--reasoning off" stops that.' % (port, port))
             proc.wait()
