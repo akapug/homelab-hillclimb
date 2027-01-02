@@ -67,17 +67,38 @@ def lower_is_better(unit, better=None):
     return better == 'less' if better else str(unit or '').strip().lower() in ('s', 'ms', 'w', 'gb', 'gib', 'mib', 'j', 'eur', 'usd')
 
 
-def problems(noun, row, name=None):
+def whole(parts):
+    """do the parts of a run hold: each a name and a number of its own, no less than 0; floor and times when they are said"""
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+    return isinstance(parts, list) and bool(parts) and all(isinstance(p, dict) and p.get('what') and number(p.get('value')) and all(p.get(k) is None or number(p[k]) for k in ('floor', 'times')) for p in parts)
+
+
+def inside(folder, rel):
+    """the file rel names inside folder, None when it leads anywhere else. A record somebody hands over names files: relative to its folder, with no .., and still there after links are followed"""
+    if not isinstance(rel, str) or not rel or os.path.isabs(rel) or '..' in rel.split('/'):
+        return None
+    path = os.path.join(folder, rel)
+    return path if os.path.realpath(path).startswith(os.path.join(os.path.realpath(folder), '')) else None
+
+
+OUTSIDE = "picks: a file inside the record's folder, written relative to it"
+
+
+def problems(noun, row, name=None, folder=None):
     """why a line does not hold, as text; [] when it does"""
     out = ['%s: missing' % k for k in NOUNS[noun] if row.get(k) in (None, '')]
     if name and not str(row.get('id') or '').startswith(name + '/'):
         out.append('id must begin with %s/' % name)
+    if noun == 'models' and row.get('picks') is not None and not inside(folder or os.sep + 'nowhere', row['picks']):   # no folder: the words alone
+        out.append(OUTSIDE)
     for k in ('when', 'by'):
         if row.get(k) and not DAY.match(str(row[k])):
             out.append('%s: a day, YYYY-MM-DD' % k)
     for k in ('value', 'low', 'high', 'agents', 'before', 'slowest', 'gb', 'gb_s', 'reads', 'always', 'picked', 'share', 'table', 'watts', 'drawn', 'held_minutes', 'degrees', 'paused'):
         if row.get(k) is not None and (isinstance(row[k], bool) or not isinstance(row[k], (int, float))):
             out.append('%s: a number' % k)
+    if row.get('parts') is not None and not whole(row['parts']):
+        out.append('parts: [{"what": "attention", "value": 3, "floor": 1, "times": 40}], numbers in the unit of the run')
     if noun == 'runs' and row.get('ended') not in (None, *ENDED):
         out.append('ended: one of ' + ', '.join(ENDED))
     if row.get('better') not in (None, 'less', 'more'):
@@ -175,7 +196,7 @@ class Atlas:
                                 row = json.loads(line)
                             except ValueError as e:
                                 raise Refused('%s line %d is not JSON: %s' % (rel, n, e))
-                            bad = problems(noun, row, name)
+                            bad = problems(noun, row, name, os.path.join(self.root, folder))
                             if bad:
                                 raise Refused('%s line %d: %s' % (rel, n, '; '.join(bad)))
                             self.rows[noun][row['id']] = row
@@ -202,6 +223,10 @@ class Atlas:
 
     def frozen(self, until=None):
         """open tries that nobody wrote into the record: a reader whose people write a forecast down elsewhere before they run reads them there. They stand in what is asked, never in a page or a copy"""
+        return []
+
+    def profiles(self, until=None):
+        """breakdowns of a step (runs with parts) that nobody wrote into the record: a reader whose people keep them elsewhere reads them there"""
         return []
 
     def public(self, away=False):
@@ -232,7 +257,7 @@ class Atlas:
 
     def holds(self, noun, row):
         old = self.rows[noun].get(row['id']) if noun == 'forecasts' else None
-        bad = problems(noun, dict(row, older=None), self.name) + asked(noun, row) + (frozen(old, row) if old else []) + self.unknown(noun, row)
+        bad = problems(noun, dict(row, older=None), self.name, self.root) + asked(noun, row) + (frozen(old, row) if old else []) + self.unknown(noun, row)
         if bad:
             raise Refused('%s: %s' % (noun, '; '.join(bad)))
 
@@ -326,8 +351,8 @@ def open_atlas(root):
     if meta.get('schema') != SCHEMA:
         raise Refused('atlas.json: schema %s, this Hillclimb reads %s' % (meta.get('schema'), SCHEMA))
     if meta.get('reader'):
-        path = os.path.normpath(os.path.join(root, meta['reader']))
-        if not path.startswith(root + os.sep):
+        path = inside(root, meta['reader'])
+        if not path:
             raise Refused('atlas.json: the reader is a file of this folder')
         spec = importlib.util.spec_from_file_location('hillclimb_reader', path)
         if spec is None or spec.loader is None:
@@ -362,6 +387,18 @@ def init(root, name=None):
     return open_atlas(root)
 
 
+PICKS_AWAY = ('counts', 'k', 'first_gib', 'read_gib', 'hop_bytes', 'note', 'measured')   # of a model's expert counts, what a copy that leaves the house holds
+
+
+def copied(folder):
+    """True where the record of that folder is an export: somebody's record as plain files, not one of this computer's own"""
+    try:
+        with open(os.path.join(folder, 'atlas.json'), encoding='utf-8') as f:
+            return bool(json.load(f).get('copy'))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def export(atlas, out, away=True, sources=None):
     """this atlas's own rows as plain files, whatever they were read from -> (rows written, rows left out because they do not hold). A line written
     before a rule it breaks goes along and says what it lacks: without it the copy would answer otherwise than its atlas.
@@ -370,8 +407,18 @@ def export(atlas, out, away=True, sources=None):
     os.makedirs(out, exist_ok=True)
     if os.listdir(out):
         raise Refused('%s is not empty' % out)
+    for r in atlas.rows['models'].values():   # how often each expert of a model is picked goes along, or the copy could not say which card holds which
+        if not r.get('picks') or not atlas.ours(r):
+            continue
+        held, to = inside(atlas.root, r['picks']), inside(out, r['picks'])
+        if not held or not to:   # a reader's rows were never read line by line
+            raise Refused('%s: %s' % (r['id'], OUTSIDE))
+        if os.path.isfile(held):
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            with open(held, encoding='utf-8') as f, open(to, 'w', encoding='utf-8') as g:
+                json.dump({k: v for k, v in json.load(f).items() if not away or k in PICKS_AWAY}, g)
     with open(os.path.join(out, 'atlas.json'), 'w', encoding='utf-8') as f:
-        json.dump({k: v for k, v in dict(atlas.meta, goals=atlas.goals, means=atlas.means, kinds=atlas.kinds, job_words=atlas.job_words, jobs=atlas.jobs, writes=atlas.writes, costs=atlas.costs, minutes=atlas.minutes, prices=atlas.prices).items() if k not in ('reader', 'from', 'climbs', '_doc') + ('tools', 'moved', 'asked') * away and v} | ({'from': sources} if sources else {}), f, indent=1, ensure_ascii=False)
+        json.dump({k: v for k, v in dict(atlas.meta, copy=True, goals=atlas.goals, means=atlas.means, kinds=atlas.kinds, job_words=atlas.job_words, jobs=atlas.jobs, writes=atlas.writes, costs=atlas.costs, minutes=atlas.minutes, prices=atlas.prices).items() if k not in ('reader', 'from', 'climbs', '_doc') + ('tools', 'moved', 'asked') * away and v} | ({'from': sources} if sources else {}), f, indent=1, ensure_ascii=False)
         f.write('\n')
     n = left = 0
     plain = lambda x: {k: plain(v) for k, v in x.items() if not k.startswith('_') and v is not None} if isinstance(x, dict) else [plain(v) for v in x] if isinstance(x, list) else x

@@ -14,6 +14,7 @@ import socket
 import subprocess
 import sys
 import tarfile
+import textwrap
 import threading
 import time
 import urllib.error
@@ -24,7 +25,8 @@ from . import first, record
 
 ASKS = ('Explain to a grown-up in about 200 words how a bicycle stays upright.', 'Now say the same to a child of six, in about 100 words.')
 WAKES = tuple('Here are notes. ' + ' '.join('Note %d: the pump in hall %d ran for %d hours and was then cleaned by the night shift.' % (i, i % 17, i % 23) for i in range(n)) + ' What are they about?' for n in (1, 9, 60))   # about 40, 230 and 1500 tokens: SYCL builds other kernels for a longer question
-TOKENS = 300, 2000   # an answer may be so long: at least enough to read a speed off, and as much as is written in half a minute, for some models think first
+TOKENS = 600, 2000   # an answer may be so long: at least twice what is asked for, so that it comes to its end, and as much as is written in half a minute
+READS = 4   # words a second a grown-up reads, about
 PATIENCE = 900    # seconds with nothing fetched and nothing answered: longer than any start seen
 BUILDING = 3600   # the same while SYCL builds its kernels: ten minutes with eight threads (2026-12-29), and a computer may have two
 SYCL = 'llama.cpp-sycl'   # bin: the build; kernels: what it built for this card, kept for every later start; intel: where the line of NEEDS puts Intel's run-time
@@ -35,6 +37,7 @@ UNTRIED = {'Windows': 'Hillclimb was never tried on a Windows computer: this is 
 STOPS = ((r'(invalid|unknown) argument', 'This llama.cpp does not know a word of the line: it is too old, or the word was taken out. Give the same line with --fetch: that brings the newest one.'),
          (r"failed to load model ''", 'Hugging Face turned the look-up away, as it does when too many come from one address. Wait five minutes and give the same line again.'),
          (r'(?i)no space left', 'The disk is full. The models lie in .cache/huggingface in your home folder; delete one there.'),
+         (r'failed to create command queue', 'This Mac does not let the program reach its graphics part: it runs in a sandbox, or in a session without the right to it. Give the same line in a Terminal window of the Mac itself.'),
          (r'(?i)out of memory|failed to allocate|unable to allocate', 'There was not enough room, most likely because another program took some meanwhile. Give the same line again: it looks anew at what is free.'))
 
 
@@ -249,6 +252,8 @@ def why(log):
 
 def left(path):
     """a server an earlier run could not stop any more, killed outright itself, holds the room of the next one: it is stopped now, when it is still that one"""
+    if os.name == 'nt':   # there no program here says what a number runs, and os.kill(it, 0) would send Ctrl+C
+        return
     try:
         with open(path, encoding='utf-8') as f:
             pid, port = json.load(f)
@@ -271,10 +276,27 @@ def play(a, p, card, memory, again, job='one chat', more='', new=False, stay=Fal
     quick = first.arc(card) and not vulkan and sycl(card, new)
     if quick:
         try:
-            return once(a, first.quicker(p, first.shelf()), card, memory, again, job, more, stay, *quick)
+            return once(a, first.quicker(p, first.shelf(), card), card, memory, again, job, more, stay, *quick)
         except record.Refused as e:
             say('With SYCL it did not go: %s\n\nNow the same with Vulkan, which is slower. --vulkan at the end of the line goes there at once.' % e)
     return once(a, p, card, memory, again, job, more, stay, server(card, new))
+
+
+def told(chat, most):
+    """a question to llama-server that is answered at once: each model is told in its own word not to think first (enable_thinking for most, reasoning_effort for others), and the server gives those
+    that listen to neither no token for it. On LFM2.5 and Inkling, which thought through their first minute, all three together gave an answer to read (2026-12-30)"""
+    return {'messages': chat, 'max_tokens': most, 'reasoning_effort': 'none', 'thinking_budget_tokens': 0, 'chat_template_kwargs': {'enable_thinking': False}}
+
+
+def answer(m):
+    """what a person reads of a message: without the thoughts, or the empty brackets of them, that some models write into it"""
+    return re.sub(r'^\s*<think>.*?(</think>|$)', '', m.get('content') or '', flags=re.S).strip()
+
+
+def means(words, seconds):
+    """a speed as a person feels it"""
+    x = words / seconds / READS
+    return 'You read about %d words a second: it writes %s.' % (READS, '%s times as fast, so you never wait for the next word' % first.round2(x) if x >= 1.5 else 'about as fast as you read' if x >= .8 else 'slower, %s words a second, so you wait for it' % first.round2(x * READS))
 
 
 def once(a, p, card, memory, again, job, more, stay, exe, env=None, built=None):
@@ -313,12 +335,12 @@ def once(a, p, card, memory, again, job, more, stay, exe, env=None, built=None):
         with open(log, encoding='utf-8', errors='replace') as t:
             if 'nothing is changed' in t.read():
                 say('There was no room on the card for the busy parts after all: it runs as it would without --moe-cache-fit, and slower than said. Nothing for you to do.')
-        chat, got = [], []
+        chat, got, read = [], [], []
         if env:   # questions build kernels too, a longer one others: at a first start the second question waited 150 s without a word and wrote 43 tok/s, at the next start 100 (2026-12-29)
             say('First three questions of other lengths, not counted: the last kernels are built with them.')
             try:
                 for ask in WAKES:
-                    asked(port, {'messages': [{'role': 'user', 'content': ask}], 'max_tokens': 32, 'chat_template_kwargs': {'enable_thinking': False}}, BUILDING, env['SYCL_CACHE_DIR'])
+                    asked(port, told([{'role': 'user', 'content': ask}], 32), BUILDING, env['SYCL_CACHE_DIR'])
             except Exception as e:
                 raise record.Refused('it did not answer (%s):\n%s' % (e, why(log)))
             with open(built, 'w', encoding='utf-8') as out:
@@ -327,7 +349,7 @@ def once(a, p, card, memory, again, job, more, stay, exe, env=None, built=None):
             say('%d. %s' % (i + 1, ask))
             chat.append({'role': 'user', 'content': ask})
             for tries in range(3):
-                body, had = {'messages': chat, 'max_tokens': most, 'chat_template_kwargs': {'enable_thinking': False}}, env and size(env['SYCL_CACHE_DIR'])
+                body, had = told(chat, most), env and size(env['SYCL_CACHE_DIR'])
                 try:
                     r = asked(port, body, BUILDING, env['SYCL_CACHE_DIR']) if env else reply(port, '/v1/chat/completions', body, max(PATIENCE, 4 * most / max(.2, p.get('low') or p['value'])))
                 except Exception as e:
@@ -336,18 +358,24 @@ def once(a, p, card, memory, again, job, more, stay, exe, env=None, built=None):
                     break
                 say('   Kernels were built during this answer, so its speed does not count%s' % (': asked once more.' if tries < 2 else ', and neither did that of the two before it.'))
             else:   # no answer without a kernel built in it: its words go on in the chat, its speed goes nowhere
-                chat.append({'role': 'assistant', 'content': r['choices'][0]['message'].get('content') or ''})
+                chat.append({'role': 'assistant', 'content': answer(r['choices'][0]['message'])})
                 continue
-            m, t = r['choices'][0]['message'], r['timings']
-            text = ' '.join((m.get('content') or '').split())
-            chat.append({'role': 'assistant', 'content': m.get('content') or ''})
+            m, t, cut = r['choices'][0]['message'], r['timings'], r['choices'][0].get('finish_reason') == 'length'
+            text = answer(m)
+            chat.append({'role': 'assistant', 'content': text})
             got.append((t['predicted_n'], t['predicted_ms']))
-            say('   %s\n   it began after %s s and wrote %d tokens in %s s: %s tok/s%s%s' % ('"%s"' % (text[:150] + ' ...' * (len(text) > 150)) if text else '(it thinks before it answers and was stopped after %d tokens, so there is no answer to read; the speed is the same. --stay lets you chat with it)' % most, first.round2(max(.1, t.get('prompt_ms', 0) / 1e3)), t['predicted_n'], first.round2(t['predicted_ms'] / 1e3), first.round2(t['predicted_per_second']), '; most of them it thought, which nobody reads' if p['model'].get('thinks') and text else '', '. The first answer waits longest, while the rest of the model is read from the disk' if len(got) == 1 and t.get('prompt_ms', 0) > 1e4 else ''))
+            if text and not m.get('reasoning_content'):
+                read.append((len(text.split()), t['predicted_ms'] / 1e3))
+            say('\n'.join(textwrap.fill(x, max(40, min(100, shutil.get_terminal_size().columns)), initial_indent='   ', subsequent_indent='   ') for x in text.splitlines() if x.strip()) or '   (it thinks before it answers and was stopped after %d tokens, so there is no answer to read; the speed is the same. --stay lets you chat with it)' % t['predicted_n'])
+            say('   [it began after %s s and wrote %d tokens in %s s: %s tok/s%s%s%s]' % (first.round2(max(.1, t.get('prompt_ms', 0) / 1e3)), t['predicted_n'], first.round2(t['predicted_ms'] / 1e3), first.round2(t['predicted_per_second']), '; part of them it thought, which nobody reads' if m.get('reasoning_content') and text else '',
+                                                                                     '; stopped here, it wanted to write more' if cut and text else '', '. The first answer waits longest, while the rest of the model is read from the disk' if len(got) == 1 and t.get('prompt_ms', 0) > 1e4 else ''))
         if not got:
             raise record.Refused('Kernels were built during every answer, so there is no speed to tell. They are kept, and the same line goes quicker the next time.')
         v = float('%.3g' % (1e3 * sum(n for n, _ in got) / sum(ms for _, ms in got)))
         one, two = (1e3 * n / ms for n, ms in (got[0], got[-1]))
         say('\nIt wrote %g tok/s. %s' % (v, 'You measured %.3g before.' % p['value'] if p['run'] else 'Said was about %s, likely %s to %s: %s.' % (*(first.round2(p[k]) for k in ('value', 'low', 'high')), 'inside' if p['low'] <= v <= p['high'] else 'outside, we were wrong')))
+        if read:
+            say(means(sum(n for n, _ in read), max(.001, sum(s for _, s in read))))
         if not .75 < two / one < 1.33:
             say('The second answer came %s, %s tok/s after %s.' % ('slower' if two < one else 'quicker', first.round2(two), first.round2(one)))
         say('Keep it, and the next forecasts lean on it:\n  %sadd %g tok/s --job %s --file %s%s --proof %s' % (first.SAY, v, shlex.quote(job) if job != 'one chat' else '"one chat"', f['id'], ' --what "%s"' % ', '.join(x for x in ('with SYCL' if env else 'with Vulkan' if first.arc(card) else '', 'with %s' % more if more else '') if x) if more or first.arc(card) else '', shlex.quote(log)))

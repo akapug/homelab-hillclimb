@@ -100,7 +100,8 @@ def entry(ident, rows, now=None):
     e = {'id': ident, 'name': head['name'], 'unit': head['unit'], 'better': head['better'], 'goals': goals, 'days': days, 'days_met': held if days else None,
          'state': 'no number' if not series else 'goal' if (held >= days if days else met(series[-1][1])) else 'climbing', 'start': goals[0]['start'], 'best': goals[0]['best'], 'now': goals[0]['now'],
          'stale_after': (when(series[-1][0]) + datetime.timedelta(hours=head['stale_hours'])).strftime('%Y-%m-%dT%H:%M:%SZ') if series and head.get('stale_hours') else None,
-         'last': last, 'next': next_, 'who': head.get('who'), 'source': head.get('source'), 'curve': list(curve.values())}
+         'last': last, 'next': next_, 'who': head.get('who'), 'source': head.get('source'), 'curve': list(curve.values()),
+         **{k: head[k] for k in ('tell', 'say') if head.get(k)}}
     return dict(e, line=plain(e))
 
 
@@ -164,6 +165,8 @@ def define(folder, o):
             raise record.Refused('--goal 8, or 8:"nine of ten"; one for each number that is written')
         goals.append(dict({'value': number(v)}, **({'what': what.strip()} if what.strip() else {})))
     row = dict(old, **{k: v for k, v in (('at', moment()), ('name', o.says), ('unit', o.unit), ('better', o.better), ('goals', goals), ('days', o.days), ('stale_hours', o.stale), ('who', o.who), ('source', o.source)) if v})
+    say = {k: v for k, v in (('goal', o.say_goal), ('lost', o.say_lost)) if v}
+    row.update({k: v for k, v in (('tell', o.tell), ('say', dict(old.get('say') or {}, **say))) if v})   # who is told, and the sentences: kept until said anew
     lack = [w for k, w in (('name', '--says "Plain name"'), ('unit', '--unit U'), ('better', '--better more or less'), ('goals', '--goal N')) if not row.get(k)]
     if lack:
         raise record.Refused('a new climb also needs ' + ', '.join(lack))
@@ -193,7 +196,7 @@ def reading(folder, ident, words, at=None, did=None):
 
 def told(folder):
     now = datetime.datetime.now(datetime.timezone.utc)
-    return ['%s%s%s\n    %s%s' % (e['line'], '. NO NEW NUMBER since %s' % when(e['now']['at']).astimezone().strftime('%b %-d, %-I:%M %p') if e['stale_after'] and when(e['stale_after']) < now else '',
+    return ['%s%s%s\n    %s%s' % (e['line'], '. NO NEW NUMBER since %s' % re.sub(r'(?<= )0(?=\d)', '', when(e['now']['at']).astimezone().strftime('%b %d, %I:%M %p')) if e['stale_after'] and when(e['stale_after']) < now else '',
                                   '. Moved last by: %s (%s to %s)' % (e['last']['plain'], num(e['last']['before']), num(e['last']['after'])) if e['last'] else '',
                                   e['id'], '. Next: %s%s' % (e['next']['plain'], ' (%s)' % ', '.join(x for x in (e['next']['who'], 'by ' + e['next']['by'] if e['next']['by'] else '') if x) if e['next']['who'] or e['next']['by'] else '') if e['next'] else '. Next: nobody has said')
             for e in read(folder)]

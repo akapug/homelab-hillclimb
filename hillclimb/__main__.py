@@ -4,6 +4,7 @@ import glob
 import json
 import math
 import os
+import pathlib
 import platform
 import re
 import shlex
@@ -18,7 +19,7 @@ from xml.etree import ElementTree
 
 from . import agents, asked, climbs, engine, first, fits, look, page, play, record
 
-ABOUT = """Homelab Hillclimb. The loop: record what you measured, predict before you run, ask what to try next, close with the reason.
+ABOUT = """Homelab Hillclimb. The loop: record what you measured, predict before you run, see what is still open, close with the reason. It remembers and forecasts; it does not invent.
 
   start [DIR] [--card NAME]        begin here: makes your record if there is none, asks for the card, opens the page
   add VALUE [UNIT] --job J --proof TEXT        one run you measured, and the page is new; --chats N --slowest S --model M --card C
@@ -30,6 +31,7 @@ ABOUT = """Homelab Hillclimb. The loop: record what you measured, predict before
                                    questions and says how fast it wrote. Stopped half way it goes on where it was. --with "WORDS" adds to its line,
                                    --vulkan leaves out the SYCL build on an Arc card
   best | next | last | closed      the four questions; --card KIND --goal GOAL narrow them, --json for programs
+  next --card KIND --brief         one text for an agent that has the engine's code: what is known of the card, and the question for three trials
   fits --card C --model M          before you buy or fetch: which file, how fast, for how many, how sure. C: a card of your record, one that shops
                                    know ("RTX 4090"), GBxGB/s (24x1008) or none, or two of them, "RTX 3090, GTX 1080 Ti"; --memory GB, --cards 2, --boxes 2.
                                    --agents 10: what ten chats get. --context 65536: longer ones. No such model: --file GB
@@ -115,9 +117,11 @@ def nearest():
     d = os.getcwd()
     while not os.path.exists(os.path.join(d, 'atlas.json')) and os.path.dirname(d) != d:
         d = os.path.dirname(d)
-    if os.path.exists(os.path.join(d, 'atlas.json')):
-        return d
     here = glob.glob('*/atlas.json')
+    own = [x for x in here if not record.copied(os.path.dirname(x))]
+    if os.path.exists(os.path.join(d, 'atlas.json')):
+        return os.path.dirname(own[0]) if record.copied(d) and len(own) == 1 else d   # who started beside a copy works in their own
+    here = own or here
     return os.path.dirname(here[0]) if len(here) == 1 else os.environ.get('HILLCLIMB_RECORD') or os.getcwd()   # a computer with one record for everybody names it there
 
 
@@ -257,14 +261,17 @@ def main(argv=None):
             p.add_argument('--goal')
             p.add_argument('-n', type=int, default=3 if c == 'next' else 10)
         if c == 'next':
+            p.add_argument('--brake', choices=list(engine.BRAKES), help='instead: every change on that part of the machine, dead with why and living with its worth, whatever the model')
             p.add_argument('words', nargs='*', help='your own idea in a few words: what is closed near it is said first')
+            p.add_argument('--brief', action='store_true', help='one text for the agent that is to propose: what is known of the card, and the question')
     p = sub.add_parser('models')
     p.add_argument('name', nargs='?')
     p.add_argument('--card')
     p.add_argument('--goal')
     p.add_argument('--json', action='store_true')
     p = sub.add_parser('fits')
-    p.add_argument('--card', help='without it: every card for this model')
+    p.add_argument('name', nargs='?', help='the model, as --model')
+    p.add_argument('--card', action='append', help='without it: every card for this model; twice, with --boxes 2: what a split over two boxes does')
     p.add_argument('--model', help='without it: every file with an exam on this card, quality beside speed')
     p.add_argument('--file', type=float, help='GB of a file nobody wrote down')
     p.add_argument('--memory', type=float, help='GB of the computer; default: of the one the card is in')
@@ -279,7 +286,8 @@ def main(argv=None):
     p.add_argument('--card')
     p.add_argument('--json', action='store_true')
     p = sub.add_parser('like')
-    p.add_argument('words', nargs='+')
+    p.add_argument('words', nargs='*')
+    p.add_argument('--brake', choices=list(engine.BRAKES), help='every change on that part of the machine, dead and living, whatever the model')
     p.add_argument('--card', help='only what names this card')
     p.add_argument('--json', action='store_true')
     p = sub.add_parser('show')
@@ -288,7 +296,9 @@ def main(argv=None):
     p.add_argument('noun', choices=[SAID.get(n, n) for n in record.NOUNS] + list(SAID), metavar='NOUN')
     p.add_argument('fields', nargs='+')
     p = sub.add_parser('predict')
-    p.add_argument('id')
+    p.add_argument('id', metavar='ID_OR_WORDS', help='an open try; or, for one the record does not hold yet, what will be changed, in your words')
+    for k, words in (('card', 'for a try in words: the card it runs on'), ('model', 'for a try in words: the model'), ('goal', 'for a try in words; default: speed'), ('means', 'for a try in words; default: engine')):
+        p.add_argument('--' + k, help=words)
     for k in ('value', 'low', 'high'):
         p.add_argument('--' + k, type=float, required=True)
     p.add_argument('--unit', required=True)
@@ -363,6 +373,9 @@ def main(argv=None):
     for k, words in (('says', 'its plain name, six words at most'), ('unit', None), ('who', 'who climbs'), ('from', 'the program its number comes from, or why there is none')):
         p.add_argument('--' + k, help=words, dest='source' if k == 'from' else k)
     p.add_argument('--better', choices=('less', 'more'))
+    p.add_argument('--tell', help='who is told when the goal is reached or lost')
+    p.add_argument('--say-goal', metavar='TEXT', help='the sentence told when the goal is reached')
+    p.add_argument('--say-lost', metavar='TEXT', help='the sentence told when a gain is lost')
     p.add_argument('--goal', action='append', metavar='N[:WHAT]')
     p.add_argument('--days', type=int, help='whole days in a row the goal must hold')
     p.add_argument('--stale', type=float, metavar='HOURS', help='a number older than this is called old')
@@ -400,6 +413,9 @@ def main(argv=None):
     p.add_argument('--to', help='another folder skills are read from; default: that of each agent program found here')
     for c in ('export', 'merge'):
         sub.add_parser(c).add_argument('dir')
+    for out in (sys.stdout, sys.stderr):   # a Windows program that writes into a file or a pipe knows few letters: one it does not know becomes a "?", not the end of the run
+        if hasattr(out, 'reconfigure'):
+            out.reconfigure(errors='replace')
     o = ap.parse_args(argv)
     if not o.cmd:
         ap.print_help()
@@ -417,6 +433,34 @@ def main(argv=None):
     except record.Refused as e:
         print('hillclimb: %s' % e, file=sys.stderr)
         return 2
+
+
+def unused(a, card=None):
+    """one line each for what was proven and is not in service"""
+    rows = engine.idle(a, card)
+    out = ['PROVEN, NOT IN SERVICE:'] if rows else []
+    for r in rows:
+        out.append('   %s%s, %s: %s (%s). Not used: %s. Would pay: %s' % ('%.3gx, ' % r['gain']['x'] if (r.get('gain') or {}).get('x') else '', '/'.join(engine.cards_of(r)), str(r.get('when') or 'undated')[:10],
+                                                                        cut(r.get('plain') or r['what'], 80), r['id'].split('/')[-1], r['idle'].get('why'), r['idle'].get('pays')))
+    return out
+
+
+def on_brake(a, o):
+    """every change and recipe that works on one brake, one line each"""
+    living, dead = engine.braked(a, o.brake)
+    card = kind_of(a, o.card) if o.card else None
+    def line_(r, why):
+        cards = engine.cards_of(r)
+        return '   %s%s, %s, %s: %s (%s)%s' % ('* ' if card in cards else '', '/'.join(cards) or 'any card', str(r.get('when') or 'undated')[:10], r.get('word') or r.get('state'),
+                                              cut(engine.told(r.get('plain') or r['what']), 100), r['id'].split('/')[-1], ': ' + cut(why, 110) if why else '')
+    print('BRAKE %s, any model%s. Which brake a line works on is read from its words; a line that says brake=[...] is believed.' % (o.brake, ', * on %s' % a.kinds.get(card, card) if card else ''))
+    print('LIVING, %d, worth most first:' % len(living))
+    for r in living:
+        print(line_(r, gain(r)))
+    print('DEAD, %d, newest first, each with why:' % len(dead))
+    for r in dead:
+        print(line_(r, engine.told(r.get('why') or r.get('note'))))
+    return 0
 
 
 def run(o):
@@ -464,6 +508,10 @@ def run(o):
         root = 'my-record'
     a = record.open_atlas(root)
     asked.one(a.root, o.cmd)
+    if o.cmd in ('next', 'like') and o.brake:
+        return on_brake(a, o)
+    if o.cmd == 'like' and not o.words:
+        raise record.Refused('like WORDS, or like --brake ' + '|'.join(engine.BRAKES))
     if o.cmd == 'add':
         return add(o, a)
     if o.cmd in ('next', 'last', 'closed', 'forecasts', 'models', 'tried') and o.goal:
@@ -545,7 +593,7 @@ def run(o):
             print('Before you run it, say what you expect; x is how many times as good:\n  %spredict %s --value 1.2 --low 1.1 --high 1.3 --unit x' % (SAY, row['id'].split('/')[-1]))
         return 0
     if o.cmd == 'predict':
-        noun, r = a.find(o.id)
+        noun, r = begun(o, a)
         if noun != 'levers' or r['state'] in engine.SETTLED:
             raise record.Refused('%s is %s: a forecast is for an open try, before its result' % (r['id'], r.get('state') if noun == 'levers' else 'a line of ' + noun))
         ran = [x for x in a.rows['runs'].values() if a.ours(x) and x.get('job') and x.get('value') is not None][-1:]   # what is left out is as in the last run
@@ -559,6 +607,8 @@ def run(o):
         elif narrow(a, row):
             raise record.Refused(narrow(a, row))
         print('frozen: %s\n%s' % (a.append('forecasts', row)['id'], engine.trust(engine.usual(a, r['means']))))
+        for card in engine.cards_of(r)[:1]:
+            print('\n'.join(before(a, card, '%s %s' % (r['what'], o.what or ''))))
         if not (o.job and o.agents):
             print('It does not say --job and --agents: close will not give it a result by itself, but ask.')
         elif not a.meta.get('reader'):
@@ -617,7 +667,7 @@ def run(o):
             got = result(f, number, said)
             print(scored(a, f, got, o.proof) if got is not None else 'its forecast waits, was this measured? "%s": %sscore %s --measured N --proof TEXT' % (f['what'], SAY, f['id'].split('/')[-1]))
         if not a.meta.get('reader'):
-            print('What to try next: %snext' % SAY)
+            print('What is still open: %snext' % SAY)
         return 0
     if o.cmd == 'act':
         r = next((r for r in engine.next_(a, record.today())['rows'] if o.id in (r['id'], r['id'].split('/')[-1])), None)
@@ -700,6 +750,38 @@ def finished(o, a):
         if got[0].get('box'):
             row['box'] = got[0]['box']
     return dict(fill(a, 'levers', row), id='%s/new' % a.name)
+
+
+def begun(o, a):
+    """the try a forecast is about. One that the record does not hold, said in words, is written down with it, and so are a card and a model new to the record:
+    nobody is sent away to do that first. A mistyped id is still refused"""
+    try:
+        return a.find(o.id)
+    except record.Refused:
+        if len(o.id.split()) < 2:
+            raise
+    old = next((r for r in a.rows['levers'].values() if a.ours(r) and str(r['what']).strip().lower() == o.id.strip().lower()), None)
+    if old:
+        return 'levers', old
+    reader = a.meta.get('reader')
+    row = {'what': o.id, 'goal': o.goal or 'speed', 'means': o.means or ('engine' if 'engine' in a.means else 'other'), 'state': 'open', 'plain': ' '.join(o.id.split()[:record.PLAIN_WORDS]), 'label': 'PREDICTED'}
+    if o.card:
+        got = named(a, o.card)
+        if not got and not reader:
+            got = [a.append('cards', fill(a, 'cards', {'name': o.card}))]
+            print('%s: a card new to the record, written down' % got[0]['name'])
+        row['cards'] = [got[0]['kind'] if got else o.card]
+        if got and got[0].get('box'):
+            row['box'] = got[0]['box']
+    if o.model:
+        row['model'] = o.model
+        if not reader and not any(engine.same_model(m['name'], o.model) for m in a.rows['models'].values()):
+            a.append('models', fill(a, 'models', {'name': o.model}))
+    if reader:   # our own record says of each line which box, model and reason
+        row = dict({'box': 'not said', 'model': 'not said'}, **row, note='Written down with its forecast, before any run.', proof=[{'text': o.proof or 'said with a forecast'}])
+    r = a.append('levers', dict(fill(a, 'levers', row) if not reader else dict(row, when=record.today())))
+    print('%s: new to the record, written down as an open try' % r['id'].split('/')[-1])
+    return 'levers', r
 
 
 def scored(a, f, value, proof, missed=None):
@@ -1000,6 +1082,9 @@ def one_card(o, a, text, again):
         got = [c for c in got if said and c in fits.called(a, said)] or got
     if len(got) == 1:
         return got[0]
+    slow = next((c for c in a.rows['cards'].values() if a and a.ours(c) and c.get('gb') and not c.get('gb_s') and fits.word(text) in (fits.word(c['name']), fits.word(c['kind']))), None) if a else None
+    if slow and not got:
+        raise record.Refused('%s is written down with %g GB and no memory speed, and no speed can be worked out without it. Its maker says it, GB a second: %srecord cards id=%s name="%s" gb=%g gb_s=GB_A_SECOND' % (slow['name'], slow['gb'], SAY, slow['id'], slow['name'], slow['gb']))
     near = [c['name'] for c in got] or fits.close(a, text)
     raise record.Refused(('which one: %s? ' % ', '.join(near) if got else 'no card is called %s. %s' % (text, 'Near it: %s. ' % ', '.join(near) if near else '')) + 'Then again: %s%s --card "%s"%s' % (
         SAY, again, near[0] if near else '24x1008', '' if got or near else '  (its GB, and the GB/s its memory is read at)'))
@@ -1093,7 +1178,11 @@ def draw(a, out=None):
 
 def start(o):
     again = ' '.join([o.cmd] + [shlex.quote(w) for w in (o.dir or getattr(o, 'name', None),) if w])
-    root = o.dir or (nearest() if os.path.exists(os.path.join(nearest(), 'atlas.json')) else 'my-record')
+    at = nearest()
+    theirs = record.copied(at)   # a copy of another's record is never taken for the own: the card named here would read their runs as theirs
+    root = o.dir or (at if os.path.exists(os.path.join(at, 'atlas.json')) and not theirs else 'my-record')
+    if theirs and not o.dir:
+        print('The record in %s is a copy of somebody else\'s. Yours is %s; ask theirs with %s--record %s next\n' % (at, os.path.abspath(root), SAY, shlex.quote(at)))
     new = not os.path.exists(os.path.join(root, 'atlas.json'))
     every = in_here() if new and not o.card else []
     strange = [c['number'] for c in every if c.get('number')]
@@ -1103,7 +1192,7 @@ def start(o):
         raise record.Refused('nobody is here to ask: %s%s --card "RTX 4090"   (or "M3 Max 64 GB", or none)' % (SAY, again))
     rest = []
     a, whose = None if new else record.open_atlas(root), ''   # a new one is made when its card is known: a question leaves nothing half done
-    if new or not any(a.ours(c) for c in a.rows['cards'].values()):
+    if new or not any(a.ours(c) and (c['kind'] != 'none' or not o.card or bare(o.card) == 'none') for c in a.rows['cards'].values()):   # a card named after a start that saw none is the card
         name = o.card or ask_for('Which card do you measure? A name like RTX 4090 or M3 Max 64 GB, or none', here.get('name', '') if here.get('kind') != 'none' else 'none') or here.get('name')
         if here.get('name') == name and not sys.stdin.isatty():
             rest = [c for c in every[1:] if c['name'] != name]
@@ -1166,7 +1255,7 @@ def start(o):
     if agents.hint(SAY):
         print(agents.hint(SAY))
     if not o.no_open and sys.stdin.isatty():
-        webbrowser.open('file://' + path)
+        webbrowser.open(pathlib.Path(path).resolve().as_uri())
     return 0
 
 
@@ -1283,6 +1372,10 @@ def which_card(o, a):
         if o.json:
             print(json.dumps([dict(p, card=c) for c, p in rows], ensure_ascii=False, indent=1, default=str))
             return 0
+        if not rows:
+            small = min(f['always'] + f['picked'] + (f.get('table') or 0) for f in listed['files'])
+            print('%s: no card of the list holds any file of it in a computer with %g GB of memory. Its smallest file is %.3g GB. With more memory: %sfits "%s" --memory %d' % (listed['name'], memory['gb'], small, SAY, listed['name'], next((g for g in (64, 96, 128, 192, 256, 512) if g * fits.GIB * fits.USABLE >= small and g > memory['gb']), 512)))
+            return 0
         print('%s, one chat, in a computer with %g GB of memory; on each card its largest file that is quick enough' % (listed['name'], memory['gb']))
         for c, p in sorted(rows, key=lambda x: -x[1]['value']):
             print('%-22s %-12s %s' % (c['name'], p['file']['name'], first.speed(p)))
@@ -1311,21 +1404,99 @@ def house(a, at):
         print('%s: %s' % (t.get('does') or 'See too', t['line']))
 
 
-def for_so_many(a, at, n):
-    """what n chats get, in words"""
+def by_misses(a, sum_, job):
+    """a sum for 4 agents or more on a model larger than its card, said with what our scored forecasts of that case make of it; '' where none is scored"""
+    got = engine.sum_share(a, job)
+    return got and 'sum %.3g, by our misses about %.3g %s (%d scored forecast%s)' % (sum_, sum_ * got[0], {'agent work': 'with reading counted', 'writing only': 'writing alone'}.get(job, job), got[1], 's'[:got[1] != 1]) or ''
+
+
+def for_so_many(a, at, n, job=None, over=False):
+    """what n chats get, in words; over: the file does not lie whole on the card"""
     if n in at:
         return '%d at once: measured, %s tok/s, %.3g each' % (n, num(at[n]['value']), at[n]['value'] / n)
     v, u = fits.shared({k: r['value'] for k, r in at.items()}, n), fits.shared_off(a)
     if not v:
         return '%d at once: not measured here%s' % (n, ', and outside of what was' if at else '')
-    return '%d at once: about %.3g tok/s, %.3g each, worked out from the runs with fewer and with more; %s' % (n, v, v / n, 'done for %d measured ones that was off by %.2f times at the middle, 8 of 10 inside %.2f' % (
+    said = '%d at once: about %.3g tok/s, %.3g each, worked out from the runs with fewer and with more; %s' % (n, v, v / n, 'done for %d measured ones that was off by %.2f times at the middle, 8 of 10 inside %.2f' % (
         u['n'], u['middle'], u['most']) if u['n'] >= fits.ENOUGH else 'too few runs to say how far off that is')
+    ours = over and n >= engine.CROWD and by_misses(a, v, str(job or 'writing only').lower())
+    return '%d at once: %s' % (n, ours) if ours else said
+
+
+def split(o, a, one, two):
+    """two cards in two boxes as one: the measured link between them, the room the second adds for the chats of one and of eight, and what a split did to speed where it was measured"""
+    out = ['TWO BOXES AS ONE: %s and %s' % (one['name'], two['name'])]
+    got = sorted((x for x in a.meta.get('wires') or () if x.get('gbps') and set(x['ends']) >= {one['box'], two['box']}), key=lambda x: -x['gbps'])
+    out.append('LINK, measured: ' + '; '.join('%.3g Gb/s %s' % (x['gbps'], x['how']) for x in got[:3]) if got else 'LINK: none measured between %s and %s is recorded. Measure it first.' % (one['box'], two['box']))
+    m = which_model(o, a)
+    memory = fits.own(a, one) or fits.memories(a)[-1]
+    fit = (f for card in (one, two) if card.get('gb_s') for f in fits.answers(a, m['id'], card, memory, 1, 1, fits.KEEP)['answers'])   # a card nobody timed places no file
+    f = next(fit, None)
+    size = f['pack'].get('gb') if f else max((p['gb'] for p in engine.packs(a, m['id']) if p.get('gb')), default=None)
+    x = next((x for x in first.shelf()['models'] if engine.same_model(x['name'], m['name'])), None)
+    if size and x and x.get('chat'):
+        out.append('ROOM, worked out, %s at %.3g GB, %g GB a chat of %d tokens:' % (m['name'], size, x['chat'], first.TOKENS))
+        for name, gb in (('one card (the larger)', max(one['gb'], two['gb']) - size - first.HELD), ('the two', one['gb'] + two['gb'] - size - 2 * first.HELD)):
+            tokens = max(gb, 0) / x['chat'] * first.TOKENS
+            out.append('   %s: %s' % (name, '%.3g GB for chats: one chat of up to %d thousand tokens, or eight of %d thousand each' % (gb, tokens / 1000, tokens / 8000) if gb > 0 else 'the file does not fit'))
+    else:
+        out.append('ROOM: the file of %s or what a chat of it takes is not recorded; the two cards hold %g GB together.' % (m['name'], one['gb'] + two['gb']))
+    said = [r for r in engine.pairs(a) if r.get('on')]
+    if said:
+        out.append('SPEED, what a split did where it was measured (%s only; other pairs: not measured):' % ' and '.join(a.kinds.get(k, k) for k in said[0]['on']))
+        out += ['   %s: %g times, against %s' % (r['job'], r['value'], r['against']) for r in said]
+    else:
+        out.append('SPEED: no split is recorded as measured.')
+    return out
+
+
+def as_one(o, a):
+    """a model no one card holds: first, all the cards of the house as one pool, which part on which card, and what that would write"""
+    m = which_model(o, a)
+    d = fits.pool(a, m['id'])
+    if not d:
+        return []
+    p, on = d['pack'], d['cards']
+    out = ['ALL THE CARDS AS ONE: %s, %s, %.3g GB. Worked out, no engine\'s overhead in it.' % (m['name'], fits.short(p, m), p.get('gb') or p['always'] + p['picked']),
+           'No one card holds it. These %d hold %.3g GB; it needs %.3g GB on cards: %s' % (len(on), sum(d['room']), d['held'] + p['picked'], 'all of it fits' if d['over'] <= 0 else '%.3g GB stay in memory' % d['over'])]
+    if not d['map']:
+        out.append('Which experts go on which card needs a count of picks per expert, and none is written down. Play the model once with the engine writing its counts (NInfer: --expert-profile-out FILE), then: %srecord models id=%s picks=FILE' % (SAY, m['id']))
+    else:
+        for i, (c, share) in enumerate(zip(on, d['share'])):
+            what = 'what every step reads, the K/V, and the busiest experts' if not i else 'experts only' + (', the rarest' if i == len(on) - 1 else '')
+            out.append('   %-28s %5.1f %% of picks: %s%s' % (c['name'], 100 * share, what, ' (%s)' % c['free_note'] if c.get('free_note') else ''))
+        r = d['rest']
+        out.append('   %-28s %5.1f %% of picks: %d experts, %.3g GB' % ('left in memory', 100 * r['share'], r['experts'], r['gb']))
+        said = ['%s to %s %s' % (on[0]['box'], c['box'], '%g ms (%s)' % (w['rtt_ms'], w['how']) if w and w.get('rtt_ms') else 'round trip not measured')
+                for c, w, share in zip(on[1:], d['wires'][1:], d['share'][1:]) if share and c.get('box') != on[0].get('box')]
+        out.append('Round trips: ' + ('; '.join(said) or 'none, one box holds them'))
+        for hop, one, eight in d['speed']:
+            out.append('   writing ALONE, a sum, no engine cost and no reading (no promise)%s: %.3g tok/s for one agent, %.3g for eight together' % (', IF a round trip were %g ms' % hop if hop else '', one, eight))
+            out += ['      eight together: ' + x for x in (by_misses(a, eight, j) for j in ('writing only', 'agent work')) if x]
+    out += [x for x in (d['measured'], d['note']) if x]
+    if d['other']:
+        out.append('Not in it: %s (another maker; no engine of ours splits across makers but llama.cpp).' % ', '.join(c['name'] for c in d['other']))
+    return out + ['']
 
 
 def what_fits(o, a):
+    o.model = o.model or o.name
+    if o.model and not o.json and not o.file and not of_the_list(o, a) and which_model(o, a).get('judged'):   # what it was good for stands above how fast it could be
+        print(which_model(o, a)['judged'] + '\n')
     if not o.card:
+        if o.model and not o.json and not o.file and not of_the_list(o, a):
+            print('\n'.join(as_one(o, a)), end='')
+        listed = None if o.json or o.file or not o.model or a.meta.get('reader') else of_the_list(o, a)
+        mine = listed and first.mine(a)
+        if mine and mine.get('gb'):   # who has said which card is theirs is answered for it first
+            memory, whose = beside(o, a, mine)
+            print('\n'.join(first.table(a, next(x for x in first.shelf()['models'] if x['name'] == listed['name']), mine, memory, whose)) + '\n\nOn other cards:')
         return which_card(o, a)
+    o.card = ', '.join(o.card)
     card, *plus = [one_card(o, a, x, 'fits') for x in re.split(r'\s*[,+]\s*', o.card.strip()) if x]
+    if o.boxes == 2 and len(plus) == 1 and card.get('box') and plus[0].get('box') and card['box'] != plus[0]['box']:
+        print('\n'.join(split(o, a, card, plus[0])))
+        return 0
     d = room(o)
     m = None if o.file or plus else of_the_list(o, a)
     m = m and next(x for x in (d or first.shelf())['models'] if x['name'] == m['name'])
@@ -1387,9 +1558,12 @@ def what_fits(o, a):
         if at:
             print('    all of them together, by how many: %s tok/s (%s)' % (', '.join('%d: %s' % (n, num(r['value'])) for n, r in at.items()), a.job_words.get(job, job)))
         if o.agents and o.agents > 1:
-            print('    ' + for_so_many(a, at, o.agents))
+            print('    ' + for_so_many(a, at, o.agents, job, off > 0))
         if f['size']:
             print('    lies: %s%s%s' % (' and '.join('%.3g GB %s' % x for x in ((f['size'] - off, 'on the card'), (off, 'in memory')) if x[0] > .05), ', a lookup table of %.3g GB in main memory' % p['table'] if p.get('table') else '', ', a close fit' if f['z']['tight'] else ''))
+        done = engine.newest([r for r in a.rows['runs'].values() if r.get('unit') == 's/task' and r.get('value') and r.get('pack') == p.get('id') and not r.get('set_aside') and a.rows['cards'].get(r.get('card'), {}).get('kind') == card.get('kind')])
+        if done:
+            print('    one task done: %s s, %s (measured %s)' % (num(done[0]['value']), done[0]['job'], str(done[0].get('when'))[:10]))
         for e in p.get('exams') or []:
             span = lambda v: '%d to %d' % tuple(v) if v[0] != v[1] else v[0]
             print('    exam: %s of %d, %s%s' % (span(e['right']), e['of'], e['set'], "; %s by the problems' own rules%s" % (
@@ -1414,22 +1588,155 @@ def queue(a):
 
 
 def queued(a, kind=None):
+    """each card with what runs on it; an idle one names what to take up: the first change carried to it, else its first open try"""
+    got = engine.advise(a, record.today())
     for c, said in queue(a):
         if not kind or c['kind'] == kind:
-            print('%s: %s' % (c['name'], '; '.join(said) or 'NOTHING QUEUED'))
+            first_ = [r for r in got['ideas'] if r.get('word') == 'carry' and c['kind'] in engine.cards_of(r)] + [r for r in got['rows'] if c['kind'] in engine.cards_of(r)]
+            next_one = 'nothing runs; first: %s (%s)' % (cut(first_[0].get('do') or first_[0].get('plain') or first_[0]['what'], 90), (first_[0].get('from') or first_[0]['id']).split('/')[-1]) if first_ else None
+            said = [x.replace('NOTHING QUEUED', next_one or 'NOTHING QUEUED') for x in said]   # of two cards of a kind, the one without a round
+            print('%s: %s' % (c['name'], '; '.join(said) or next_one or 'NOTHING QUEUED'))
+
+
+def carried(a, ideas, n):
+    """what was kept on another card and no line of this one answers"""
+    out = ['CARRIED, not answered on %s:' % a.kinds.get(ideas[0]['cards'][0], ideas[0]['cards'][0])]
+    for r in ideas[:n]:
+        f = a.rows['levers'][r['from']]
+        out.append('   %s (%s)%s' % (cut(r['do'], 130), r['from'].split('/')[-1], ', there %s' % gain(f) if gain(f) else ''))
+    if len(ideas) > n:
+        out.append('   %d more: next --json lists them' % (len(ideas) - n))
+    out.append('   A line with from=ID answers one: a try, or state=closed with why it does not apply or is there already')
+    return out
+
+
+def share(x):
+    return '%s, %.0f %% of %s' % ('%.3g for %s' % (x['run']['value'], x['part'].split('for ')[-1]) if x['agents'] else '%.4g' % x['run']['value'], 100 * x['share'], num(float('%.3g' % x['top'])))
+
+
+def distance(a, kind):
+    """how far the card is from what it could do, and which of our cards is furthest behind, in lines; [] for a page, a text: no card at all"""
+    got = engine.room(a, kind)
+    if not got and not engine.where(a, kind) and all(c.get('gb') is None for c in a.rows['cards'].values() if c['kind'] == kind):
+        return []
+    writes, reads = [x for x in got if x['agents']], [x for x in got if not x['agents']]
+    mine = [r for r in a.rows['runs'].values() if (a.rows['cards'].get(r.get('card')) or {}).get('kind') == kind and not r.get('set_aside') and r.get('value')]
+    guess = [r for r in mine if r.get('drafts') and r.get('agents') and r['unit'] == 'tok/s' and (r['job'] in getattr(a, 'writes', ()) or r.get('gb')) and r.get('ended') != 'heat']
+    ahead = {n: max((r for r in guess if r['agents'] == n), key=lambda r: r['value']) for n in sorted({1, 4} & {r['agents'] for r in guess})}
+    says = ['writes ' + '; '.join(map(share, writes)) + ' tok/s its memory allows'] if writes else []
+    says += ['With words guessed ahead it wrote ' + ', '.join('%s for %s' % (num(r['value']), NUMBERS.get(n, n)) for n, r in ahead.items())] if ahead else []
+    says += ['Reads prompts at ' + share(reads[0]) + ' tok/s its arithmetic allows'] if reads else []
+    out = ['HOW FAR, %s: %s.' % (a.kinds.get(kind, kind), '. '.join(says) or 'nobody can say: that needs the speed of its memory (gb_s of the card) and a run that names the size of its file (gb)')]
+    line = engine.behind(a)
+    if len(line) > 1:
+        out.append('   furthest behind of our cards: ' + ', '.join('%s %.0f %% (%s writing)' % (a.kinds.get(k, k), 100 * s, NUMBERS.get(n, n)) for k, s, n in line))
+    return out
+
+
+def ended(r, n=110):
+    """a try that is over, in one line: when, what, how it came out and why"""
+    why = r.get('why') or r.get('note')
+    return '%s, %s: %s%s%s' % (str(r.get('when') or 'undated')[:10], r.get('word') or r['state'], cut(r.get('plain') or r['what'], n), ' (%s)' % gain(r) if gain(r) else '', '. ' + cut(why, n) if why else '')
+
+
+def before(a, kind, words, n=10):
+    """what the one who writes a forecast is told, in lines: what was tried on this card, the most alike first, and last whether the change itself stands there with its end. It stops nobody"""
+    stands, near = engine.before(a, kind, words, n)
+    where = lambda r: '' if kind in engine.cards_of(r) else ' (on %s)' % '/'.join(engine.cards_of(r))
+    out = ['TRIED ON %s, the most alike first:' % str(a.kinds.get(kind, kind)).upper()] + ['   %s%s (%s)' % (ended(r, 90), where(r), r['id'].split('/')[-1]) for r in near] if near else []
+    return out + ['THIS STANDS IN THE RECORD ALREADY: %s, %s, %s%s: %s. "%sshow %s" says why.' % (k, str(r.get('when') or 'undated')[:10], r.get('word') or r['state'], where(r), cut(r.get('plain') or r['what'], 110), SAY, r['id'].split('/')[-1]) for k, r in stands[:3]]
+
+
+def spent(a, kind, goal, most=8):
+    """where the time of a card goes, part by part, the part furthest over its floor first, and what was tried on each"""
+    parted = engine.where(a, kind)
+    if not parted:
+        return ['WHERE THE TIME GOES: no breakdown is on record. Read one step part by part first: it says which change is worth a day.', '   ' + SAY + 'record runs card=... job="A writing step" value=17 unit=ms parts=\'[{"what": "attention", "value": 3, "floor": 1}]\'']
+    mine = [r for r in a.rows['runs'].values() if (a.rows['cards'].get(r.get('card')) or {}).get('kind') == kind and r.get('agents') and r['unit'] == 'tok/s' and not r.get('set_aside')]
+    newest, out, told = max((r['when'] for r in mine), default=''), [], set()
+    for r in parted:
+        own = a.rows['cards'][r['card']]['kind']
+        out.append('WHERE THE TIME GOES, %s%s, %s, all %s %s%s; %s' % (r['job'][:1].lower() + r['job'][1:], '' if own == kind else ' (read on %s, which takes the same kernels)' % a.kinds.get(own, own), r['when'], num(r['value']), r['unit'],
+                   '. Its newest speeds are of %s: read it again' % newest if r['unit'] != '%' and newest > r['when'] else '', '; '.join(p['text'] for p in r.get('proof') or [])))
+        parts = sorted(r['parts'], key=lambda p: -(engine.over(p) if engine.over(p) is not None else p['value'] / 1e6))
+        for p in parts[:most]:
+            out.append('   %s %s, %s%s' % (p['what'], num(p['value']), 'floor %s: %s over it' % (num(p['floor']), num(round(engine.over(p), 3))) if p.get('floor') is not None else 'floor not known', ', %d launches' % p['times'] if p.get('times') else ''))
+            for x in engine.tried(a, kind, goal, p['what']) if r['unit'] != '%' else []:
+                if x['id'] not in told:
+                    told.add(x['id'])
+                    out.append('      tried there, ' + ended(x))
+        if len(parts) > most:
+            out.append('   and %d smaller parts, %s together' % (len(parts) - most, num(sum(p['value'] for p in parts[most:]))))
+    return out
+
+
+def programs(a, kind):
+    """the programs others made for this chip, one a line"""
+    out = []
+    for d in engine.engines(a, kind):
+        t = d.get('theirs') or {}
+        out.append('   %s: %s%s %s' % (d['what'], cut((d.get('note') or '').rstrip('.') + '. ', 260), ' Its makers write %s %s for %s on %s%s.' % (num(t['value']), t['unit'], NUMBERS.get(t.get('agents'), t.get('agents')), t.get('on') or a.kinds.get(t.get('card')),
+                   ', we %s there' % num(d['ours']) if d['ours'] else '') if t.get('value') else '', d['url']))
+    return ['PROGRAMS OF OTHERS FOR THIS CHIP:'] + out if out else []
+
+
+def cameout(a, kind, goal):
+    """how like tries were forecast and came out"""
+    out = ['   said %s, came %s%s: %s%s' % (said(f), num(f['measured']), '' if engine.held(f) else ', outside', cut(f['what'], 110), '. ' + cut(f['missed'], 110) if f.get('missed') else '') for f in engine.outcomes(a, kind, goal)]
+    return ['HOW FORECASTS OF CHANGES HERE CAME OUT, the newest first:'] + out if out else []
+
+
+def worked(a, ideas, n):
+    """what paid on another card and was never tried here: no advice, the last thing said"""
+    out = []
+    for r in ideas[:n]:
+        f = a.rows['levers'][r['from']]
+        out.append('   %s on %s: %s (%s)' % (gain(f), '/'.join(engine.cards_of(f)), cut(f.get('plain') or f['what'], 130), r['from'].split('/')[-1]))
+    return ['WORKED ELSEWHERE, and no such change was tried on %s:' % '/'.join(ideas[0]['cards'])] + out if out else []
+
+
+ASKED = '''Name three trials that would make this card faster, the best first. No trial that was done already. For each one: what you change, and where in the code or the settings; which part of the time it takes away; your forecast, a number with a low and a high end; how many minutes of the card it takes; and which result would make you drop it.'''
+BRIEF = 1500   # words
+
+
+def brief(a, kind, goal, today):
+    """one text for an agent that is to propose: what the record knows of a card, and the question. The proposing is the reader's: a record of past tries holds no new one"""
+    n = engine.advise(a, today, kind, goal)
+    fits = lambda r: kind in engine.cards_of(r) and r.get('goal') == goal
+    now = [s for b in engine.best(a) if b['card']['kind'] == kind for s in b['now']]
+    done = [r for r in engine.newest(a.rows['levers'].values()) if r['state'] in engine.SETTLED and fits(r) and r.get('when')]
+    done.sort(key=lambda r: r['when'], reverse=True)
+    opened = ['   %s%s' % (cut(r.get('plain') or r['what'], 130), ', said ' + said(r['forecast']) if r.get('forecast') else '') for r in n['held'] + n['rows']]
+    hand = ['   %s%s' % (cut(r.get('plain') or r['what'], 130), ', ' + r['gives'] if r.get('gives') else '') for r in n['hand']]
+    head = ['What our record knows of the %s, for %s, on %s. A floor is the least a part can take on this card.' % (a.kinds.get(kind, kind), str(a.goals.get(goal, goal)).lower(), today)]
+    blocks = lambda k: [head, distance(a, kind), ['RUNS NOW:'] + ['   ' + cut(s['what'], 200) for s in now[:3]] if now else [], spent(a, kind, goal, k), programs(a, kind),
+                        ['TRIED HERE LAST, what was kept and what was dropped:'] + ['   ' + ended(r) for r in done[:k + 2]] if done else [], ['PLAYED BY SOMEBODY NOW:'] + hand[:k // 2] if hand else [],
+                        ['WRITTEN DOWN AND NOT TRIED:'] + opened[:k] if opened else [], cameout(a, kind, goal), worked(a, [r for r in n['ideas'] if r.get('word') != 'carry'] or n['ideas'], 3), ['', ASKED]]
+    for k in range(10, 1, -1):   # as much of each as the length allows
+        text = '\n'.join('\n'.join(b) for b in blocks(k) if b)
+        if len(text.split()) <= BRIEF:
+            break
+    return text
+
+
+NUMBERS = {1: 'one', 2: 'two', 4: 'four', 8: 'eight'}
 
 
 def trial(a, r, i):
     """one try, as a climber needs it: what to do, what it should give and how sure that is, how long it holds the card, and what was closed near it"""
     f, u = r['forecast'], r['trust']
     print('%d. %s' % (i, (r.get('do') or r.get('plain') or cut(r['what'], 160)).rstrip('.') + '.'))
+    src = next((x for i, x in a.rows['levers'].items() if i.split('/')[-1] == str(r.get('from') or '').split('/')[-1]), None)
+    if src:
+        print('   carry from %s, %s: %s' % ('/'.join(engine.cards_of(src)), src['id'].split('/')[-1], cut(src.get('plain') or src['what'], 110)))
     if r.get('quiet'):
         print('   SAID TO BE RUNNING, no word for %d days' % r['quiet'])
     if r.get('do') and r.get('plain'):
         print('   so far: ' + r['plain'])
     if (r.get('do') or r.get('plain')) and r['what'] not in (r.get('do'), r.get('plain')):
         print('   what: ' + cut(r['what'], 170))
-    print('   gives: %s' % ('%s, said %s%s' % (said(f), f['when'][:10], ', of: ' + cut(f['what'], 70) if f.get('what') and f['what'] != r['what'] else '') if f else 'no forecast is written. ' + r['because']))
+    ours = f and f['unit'] == 'tok/s' and engine.crowded(a, f) and by_misses(a, f['value'], str(f.get('job')).lower())
+    print('   gives: %s' % ('%s, said %s%s' % (ours or said(f), f['when'][:10], ', of: ' + cut(f['what'], 70) if f.get('what') and f['what'] != r['what'] else '') if f else 'no forecast is written. ' + r['because']))
     if r['timed'] or r['cost']:
         print('   costs: ' + '; '.join(x for x in ('%g minutes of the card%s' % (r['minutes'], '' if r['timed'] == 'own' else ', as a rule') if r['timed'] else '', r['cost']) if x))
     print('   ' + u if not f else '   why: %s\n   %s' % (r['because'], u))
@@ -1444,19 +1751,46 @@ def trial(a, r, i):
 HAND = 5   # so many of the tries that others hold are told
 
 
+def carries(a, card, rows):
+    """the open tries of this card that were taken over from another card or engine, all of them, the newest first: what each was worth there, and in its own words why it may differ here"""
+    of = {i.split('/')[-1]: x for i, x in a.rows['levers'].items()}
+    out = ['CARRIES to %s from other cards and engines:' % a.kinds.get(card, card)]
+    for r in sorted(rows, key=lambda r: str(r.get('when') or ''), reverse=True):
+        src = of.get(str(r['from']).split('/')[-1])
+        there = ', from %s%s' % ('/'.join(a.kinds.get(k, k) for k in engine.cards_of(src)) or 'another try', ', there %s' % gain(src) if gain(src) else '') if src else ''
+        out.append('   %s (%s%s)' % (cut(r.get('plain') or r['what'], 110), r['id'].split('/')[-1], there))
+        out.append('      ' + cut(r['what'], 330))
+    return out
+
+
 def what_next(o, a):
     """one call of a climber: three tries for this card and goal, each with its forecast, its minutes and what is closed near it"""
     words = ' '.join(o.words)
+    if o.brief:
+        if not o.card:
+            raise record.Refused('--brief is about one card: --card KIND')
+        print(brief(a, o.card, o.goal or ('speed' if 'speed' in a.goals else next(iter(a.goals))), record.today()))
+        return 0
     n = engine.advise(a, record.today(), o.card, o.goal, words)
     rows, ideas, silent = n['rows'], n['ideas'], n['silent']
+    held = engine.measured(a, o.card, 1) if o.card and hard(a) else []
+    on = set(engine.brakes({'what': held[0][2]})) if held else set()
+    if on:   # what holds this card back was measured: the lines that work on it stand first
+        rows, ideas = (sorted(x, key=lambda r: not on & set(engine.brakes(r))) for x in (rows, ideas))
+    carry = [r for r in ideas if r.get('word') == 'carry']
     if o.json:
-        print(json.dumps({'rows': (n['held'] + rows)[:max(o.n, 10)], 'together': engine.together(rows), 'ideas': ideas[:max(o.n, 10)], 'silent': [r['id'] for r in silent], 'hand': [{k: v for k, v in r.items() if k[0] != '_'} for r in n['hand']], 'queue': {c['id']: said for c, said in queue(a)}}, ensure_ascii=False, indent=1, default=str))
+        print(json.dumps({**({'far': engine.room(a, o.card), 'behind': engine.behind(a), 'where': engine.where(a, o.card), 'programs': engine.engines(a, o.card)} if o.card else {}), 'rows': (n['held'] + rows)[:max(o.n, 10)], 'together': engine.together(rows), 'ideas': ideas[:max(o.n, 10)], 'silent': [r['id'] for r in silent], 'hand': [{k: v for k, v in r.items() if k[0] != '_'} for r in n['hand']], 'queue': {c['id']: said for c, said in queue(a)}}, ensure_ascii=False, indent=1, default=str))
         return 0
     if not (o.card or o.goal or words) and len(rows) > 12 and len({k for r in rows for k in engine.cards_of(r)}) > 1:
         print('Which card, and for what? For instance: %snext --card %s --goal %s' % (SAY, *max({(c, r['goal']) for r in rows for c in engine.cards_of(r) if r['goal']}, key=lambda k: sum(k[0] in engine.cards_of(r) and k[1] == r['goal'] for r in rows))))
         for k in sorted({k for r in rows for k in engine.cards_of(r)}, key=lambda k: -sum(k in engine.cards_of(r) for r in rows)):
             print('  --card %-8s %s' % (k, ', '.join('%s %d' % (g, m) for g in a.goals if (m := sum(k in engine.cards_of(r) and r['goal'] == g for r in rows)))))
+        line = engine.behind(a)
+        if len(line) > 1:
+            print('Furthest from what its memory allows: ' + ', '.join('%s %.0f %%' % (a.kinds.get(k, k), 100 * s) for k, s, _ in line[:3]))
         queued(a)
+        if unused(a):
+            print('\n'.join(unused(a)))
         return 0
     if words:
         print('Your idea: ' + words)
@@ -1465,24 +1799,48 @@ def what_next(o, a):
         for r in n['ended'] + n['open']:
             print('   %s, %s: %s (%s)%s' % (r.get('word') or r['state'], str(r.get('when') or 'undated')[:10], cut(r.get('plain') or r['what'], 110), r['id'].split('/')[-1], '. ' + cut(r.get('why') or r.get('note'), 150) if r['state'] == 'closed' and (r.get('why') or r.get('note')) else ''))
         print('   Not written down yet? One line before it runs: ' + SAY + 'record changes what=%s plain="..." goal=%s means=%s%s' % (shlex.quote(words), o.goal or '|'.join(a.goals), '|'.join(a.means), ' cards=\'["%s"]\'' % o.card if o.card else ''))
+    if o.card and o.goal in (None, 'speed'):
+        print('\n'.join(distance(a, o.card) + spent(a, o.card, 'speed') + programs(a, o.card)))
     for r in n['hand'][:HAND] if o.card or o.goal or words else []:   # what others froze a forecast for: nobody has to write it into the record, and nobody plays it a second time
         print('IN HAND%s: %s%s%s\n   %s' % (' of ' + r['held'] if r.get('held') else '', cut(r.get('plain') or r['what'], 150), ', ' + r['gives'] if r.get('gives') else '',
               ', in the queue, %g minutes' % r['minutes'] if r.get('queued') else ', about %g minutes' % r['minutes'] if r.get('minutes') else '', 'forecast frozen %s: %s' % (r['at'][:16].replace('T', ' '), r['proof'][0]['text'])))
     if len(n['hand']) > HAND and (o.card or o.goal or words):
         print('%d more in hand: next --json lists them' % (len(n['hand']) - HAND))
+    taken_over = [r for r in rows if r.get('from')] if o.card else []
+    if taken_over:
+        rows = [r for r in rows if not r.get('from')]
+    if rows and o.card:
+        print('WRITTEN DOWN AND STILL OPEN:')
     for i, r in enumerate(rows[:o.n], 1):
         trial(a, r, i)
     if len(rows) > o.n:
         print('%d more: -n %d' % (len(rows) - o.n, len(rows)))
-    if hard(a) and (a.meta.get('reader') or any(said for _, said in queue(a))):
+    if hard(a) and (a.meta.get('reader') or carry or any(said for _, said in queue(a))):
         queued(a, o.card)
     for t in engine.together(rows)[:1]:
         print('TOGETHER FIRST, on %s: %s + %s\n    no result of the two in one run is recorded; take them apart afterwards\n    %s' % (a.kinds.get(t['cards'][0], t['cards'][0]), *t['do'], ', '.join(i.split('/')[-1] for i in t['ids'])))
-    for r in ideas[:3 if len(rows) < o.n else 1]:
-        f = a.rows['levers'][r['from']]
-        print('IDEA for %s: %s\n    it gained %s on %s: %s\n    %s | %s' % ('/'.join(r['cards']), r['what'], gain(f), '/'.join(engine.cards_of(f)), cut(f.get('plain') or f['what'], 130), r['because'], r['from'].split('/')[-1]))
-    if not rows and not ideas and not silent and not n['held']:
+    if o.card and hard(a) and o.goal in (None, 'speed'):
+        for day, of, what, i in engine.measured(a, o.card):
+            print('BRAKE, measured %s, %s: %s%s' % (str(day)[:10], of or 'no model named', cut(what, 130), ' (%s)' % i.split('/')[-1] if i else ''))
+        if not engine.measured(a, o.card):
+            print('BRAKE not measured on %s: the cheapest look is a trace of one step.' % a.kinds.get(o.card, o.card))
+    for d, r in engine.others(a, o.card) if o.card else []:
+        t = d['theirs']
+        print('OTHERS: %s %s %s for %s with %s on %s (%s); ours: %s%s.' % (d['what'], num(t['value']), t.get('unit'), NUMBERS.get(t.get('agents') or 1, t.get('agents')), t['model'], a.kinds.get(o.card, o.card), d['url'],
+                                                                     num(r['value']), ' of %s' % str(r['when'])[:10] if r.get('when') else ''))
+    if carry and o.card:
+        print('\n'.join(carried(a, carry, o.n)))
+    if taken_over:
+        print('\n'.join(carries(a, o.card, taken_over)))
+    rest = [r for r in ideas if r.get('word') != 'carry']
+    if rest:
+        print('\n'.join(worked(a, rest, 3 if len(rows) < o.n else 1)))
+    if o.card and o.goal in (None, 'speed'):
+        print('A record holds no new idea. For an agent that has the code: %snext --card %s --brief' % (SAY, o.card))
+    if not rows and not taken_over and not ideas and not silent and not n['held']:
         print('No change is written down%s.' % (' that fits this choice' if o.card or o.goal else ' yet') + ('\n' + then(a) if then(a) else ' Write down one change you could try: ' + TRY % ('Bigger batches', next(iter(a.goals)), next(iter(a.means)))))
+    if o.card and unused(a, o.card):
+        print('\n'.join(unused(a, o.card)))
     if silent:
         print('%d open changes have no word for over %d days: take one up or close it (next --json lists them)' % (len(silent), engine.QUIET_DAYS))
     if not rows:

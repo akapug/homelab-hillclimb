@@ -1,6 +1,6 @@
 # Homelab Hillclimb
 
-Which AI model runs on your computer, how fast, and what makes it faster.
+Which AI model runs on your computer, how fast, and what was tried to make it faster.
 
 <img src="picture.png" width="360" alt="The page for an RTX 4070: three models, each with its speed, the range it should fall in, and the line that starts it">
 
@@ -14,15 +14,17 @@ It is Python 3 alone, nothing to install. It names three models, each with its l
 
     python3 -m hillclimb run gemma-4-e4b-ud-q4-k-xl
 
-That fetches the model and, once, llama.cpp, the program that runs it, starts it, asks it two questions, says how fast it wrote (tok/s: tokens a second, a token being a short word or a piece of one), and stops it. Stopped half way, it goes on where it was (on an Arc card it takes the quicker SYCL build of llama.cpp and says what that needs, or goes on with Vulkan); `--stay` keeps
-it open for a chat in your browser. It ends with the line that keeps your number, one like the first of these; give it, and ask what to try next:
+That fetches the model and, once, llama.cpp, the program that runs it, starts it, asks it two questions, shows both answers, says how fast it wrote (tok/s: tokens a second, a token being a short word or a piece of one), and stops it. Stopped half way, it goes on where it was (on an Arc card it takes the quicker SYCL build of llama.cpp and says what that needs, or goes on with Vulkan); `--stay` keeps
+it open for a chat in your browser. It ends with the line that keeps your number, one like the first of these; give it, and see what is still open:
 
     python3 -m hillclimb add 41.5 tok/s --job "one chat" --file gemma-4-e4b-ud-q4-k-xl --proof "the log of the run"
     python3 -m hillclimb next
 
-**What comes next.** Your own number corrects the next answer (`pick`). Your record keeps what you tried and why it was kept or dropped, and `next` puts first what helped most often. Its page is `my-record/hillclimb.html`.
+**What comes next.** Your own number corrects the next answer (`pick`). Your record keeps what you tried and why it was kept or dropped; `next` lists what you wrote down and have not tried, with how often that kind helped. Its page is `my-record/hillclimb.html`.
 
-**What it leaves out.** It does not judge how good the answers of a model are. It is right more often where a card does the work alone than where the processor helps, and says how often. It was played on Linux and on a Mac and **never tried on Windows**
+**What it is.** A memory and a forecaster. It does not invent: we asked it about ten of our own gains, each as of the evening before, and it named none of them. The new idea is yours, or your agent's.
+
+**What it leaves out.** It does not judge how good the answers of a model are. It is right more often where a card does the work alone than where the processor helps, and says how often. It was played on Linux. On a Mac it loads the model; **its graphics part there we have never seen at work**, so what it says of a Mac's speed is a forecast. It was **never tried on Windows**
 (there the first word is `python`). Only `run` uses the network, for llama.cpp and the model; nothing of yours is sent anywhere.
 
 Everything else, from several chats at once to another card or somebody else's record: [docs/more.md](docs/more.md).

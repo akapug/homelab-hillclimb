@@ -44,9 +44,12 @@ def shelf(tokens=None, chats=None):
 def aside(card, d):
     """seconds a card spends on one word of the small model, beside reading it; a card nobody measured gets the middle of its maker's. It is what is left when two numbers of
     one size are taken from each other, so it is never taken for less than a share (least) of the whole: the newest Radeons were left with a tenth, and three new models
-    were said 2 to 3 times too fast for them (2026-12-26)"""
+    were said 2 to 3 times too fast for them (2026-12-26). And it is bent towards the middle of the cards: a card that spends four times as much beside reading with the small model spends three times as much with another one
+(bend; 2026-12-29: an Arc card was said 16 tok/s with Gemma-4-E4B and wrote 59. With this and the vote of the usual, tools/first_minute.py, 83 of 99 speeds are inside 1.5 times, each said without that card's own; 80 before)"""
     law = d['law']
-    return _aside(card['name'], card.get('maker'), law['read'] * law['probe gb'], tuple(law['makers']), law['least']) if card.get('gb') else law['no card'] / 1e3
+    if not card.get('gb'):
+        return law['no card'] / 1e3
+    return law['usual'] / 1e3 * (_aside(card['name'], card.get('maker'), law['read'] * law['probe gb'], tuple(law['makers']), law['least']) / law['usual'] * 1e3) ** law['bend']
 
 
 @functools.lru_cache(1024)
@@ -431,6 +434,11 @@ def small(a, p, card, memory, d=None):
     return 'Why not a larger file of %s: the next one, %s, %s.' % (p['model']['name'], larger[0]['name'], 'fits no more' if not up else 'would %swrite about %s tok/s here, maybe only %s' % ('lie partly in main memory and ' if up['z']['off'] and card.get('gb') else '', round2(up['value']), round2(up['low'])))
 
 
+def also(d, card):
+    """files for this card that another engine runs, so run cannot start them: named with what was measured, and on what"""
+    return [line_ for x in d.get('other') or [] if card.get('maker') == x['maker'] and not card.get('shared') and x['gb'][0] <= (card.get('gb') or 0) <= x['gb'][1] for line_ in x['lines']]
+
+
 def chosen(d):
     return 'Named are the most fetched of the %d models in the list (Hugging Face, 30 days, read %s), each in its largest file that should still write %d tok/s here, one that lies whole on the card first; where fewer than three do, the quickest of the others. A result of yours moves the numbers, not the places. How good their answers are is not in this order.' % (len(d['models']), d['day'], LEAST)
 
@@ -495,6 +503,8 @@ def told(a, card, memory, say, whose='', n=3, d=None, why=False):
     for i, p in enumerate(rows):
         out += ['', '%d. %s, %s: %s%s' % (i + 1, p['model']['name'], p['file']['name'], speed(p), '; ' + ran(many[p['file']['id']]) if p['file']['id'] in many else ''), '   %s; licence: %s; https://huggingface.co/%s' % (lies(p, card), p['model']['licence'], p['model']['repo']),
                 '   %srun %s' % (say, p['file']['id'])] + ['   by hand: ' + line(p, memory)] * why
+    if also(d, card):
+        out += [''] + also(d, card)
     if arc(card):
         out += ['', "These speeds are of llama.cpp's Vulkan build. run takes its SYCL build where Intel's run-time is, or says the line that brings it: %s. --vulkan leaves it out." % sycl_said(d)]
     p = next((p for p in rows if not p['run']), rows[0])
@@ -557,13 +567,18 @@ def arc(card, system=None, machine=None):
 
 def sycl_said(d):
     g = d['law']['sycl']
-    return 'on an Arc card of 32 GB SYCL wrote %.3g to %.3g times as much, %d models' % (g['least'], g['most'], g['n'])
+    return 'on an Arc card of 32 GB SYCL wrote %.3g to %.3g times as much, %d models, %d of them read off two answers only' % (g['least'], g['most'], g['n'], g['thin'])
 
 
-def quicker(p, d):
-    """the same answer where SYCL runs it: every speed of the list is of Vulkan on an Arc. One's own run stays what it was"""
-    x = d['law']['sycl']['middle']
-    return p if p['run'] else dict({k: v for k, v in p.items() if k != 'seen'}, **{k: p[k] * x for k in ('value', 'low', 'high')})
+def quicker(p, d, card):
+    """the same answer where SYCL runs it: every speed of the list is of Vulkan on an Arc, and a file that was measured on this card with both has its own number. One's own run stays what it was"""
+    wrote = p.get('seen') and d['law']['sycl']['wrote'].get(same(card), {}).get(p['file']['id'])
+    if wrote:
+        far = d['reach']['again']['most']
+        return dict(p, value=wrote[0], low=wrote[0] / far, high=wrote[0] * far, seen=wrote[1])
+    g = d['law']['sycl']
+    x = {'low': g['least'], 'high': g['most']} if p.get('seen') else {}   # measured with Vulkan: how much SYCL adds is all that is not known
+    return p if p['run'] else dict({k: v for k, v in p.items() if k != 'seen'}, **{k: p[k] * x.get(k, g['middle']) for k in ('value', 'low', 'high')})
 
 
 def asset(card, system=None, machine=None, sycl=False):
@@ -655,7 +670,12 @@ def table(a, m, card, memory, whose='', d=None):
     out = ['%s on %s.' % (m['name'], about(card, memory, whose))]
     for p in rows:
         out += ['%s: %s' % (p['file']['name'], speed(p)), '   ' + lies(p, card), '   %srun %s' % (SAY, p['file']['id']), '   by hand: ' + line(p, memory)]
-    return out + [x for x in ('Does not fit: %s.' % ', '.join(over) if over else '', sure(shelf(), rows, memory, card)) if x]
+    if not rows and m['files']:   # nothing of it fits: say what would, and where what does fit is found
+        small = min(f['always'] + f['picked'] + (f.get('table') or 0) for f in m['files'])
+        need = next((g for g in range(int(memory['gb']) + 1, 1025) if any(lay(m, f, card, dict(memory, gb=g), d or shelf()) for f in m['files'])), None)   # asked of the rule that refused it: a word table wants memory of its own, whatever the card holds
+        out.append('Its smallest file is %.3g GB: %s. What does run here: %spick --card "%s" --memory %g' % (small, 'that wants about %d GB of main memory beside this card, %g is said' % (need, memory['gb']) if need else 'no main memory makes it fit this card', 'python3 -m hillclimb ', card['name'], memory['gb']))
+        over = []
+    return out + [x for x in ('Does not fit: %s.' % ', '.join(over) if over else '', sure(shelf(), rows, memory, card) if rows else '') if x]
 
 
 def bring(a, pack):
@@ -754,6 +774,6 @@ def shown(a):
     guessed = [p for p in rows if not p['run']][max(0, 3 - sum(bool(p['run']) for p in rows)):]   # three lines on a phone: what you measured, and guesses up to that; pick names them all
     rows = [p for p in rows if p is lead or not any(p is g for g in guessed)]
     shifts = [x for x in shifts if x[0] in {p['model']['name'] for p in rows if not p['run']}]
-    return {'kind': card['kind'], 'here': about(card, memory), 'moved': moved(shifts, sum(a.ours(r) for r in a.rows['runs'].values()) == 1), 'engine': d['engine'], 'changes': changes(a, lying([lead] if lead else []), (card.get('gb') or 0) - (card.get('used') or card.get('taken') or 0))[:3], 'words': words(rows, memory) + [x for x in (chosen(d), lead and small(a, lead, card, memory), sure(d, rows, memory, card)) if x], 'rows': [
+    return {'kind': card['kind'], 'here': about(card, memory), 'moved': moved(shifts, sum(a.ours(r) for r in a.rows['runs'].values()) == 1), 'engine': d['engine'], 'changes': changes(a, lying([lead] if lead else []), (card.get('gb') or 0) - (card.get('used') or card.get('taken') or 0))[:3], 'words': words(rows, memory) + [x for x in (chosen(d), lead and small(a, lead, card, memory), sure(d, rows, memory, card)) if x] + also(d, card), 'rows': [
         {k: v for k, v in {'name': p['model']['name'], 'file': p['file']['name'], 'id': p['file']['id'], 'size': lies(p, card), 'licence': p['model']['licence'], 'url': 'https://huggingface.co/' + p['model']['repo'], 'value': float(('%.3g' if p['run'] or p.get('seen') else '%.2g') % p['value']), 'seen': p.get('seen'),
                            'run': p['run'] and 1, 'drafts': p['run'] and p['run'].get('drafts'), 'low': p.get('low') and float('%.2g' % p['low']), 'high': p.get('high') and float('%.2g' % p['high']), 'lead': int(p is lead or p['file']['id'] == lead['file']['id']), 'line': SAY + 'run ' + p['file']['id'], 'hand': line(p, memory)}.items() if v} for p in rows]}

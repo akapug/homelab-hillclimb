@@ -12,7 +12,7 @@ import os
 import re
 import statistics
 
-from . import engine
+from . import engine, record
 
 NOT_CARDS = ('none', 'cpu')   # kinds whose memory is the computer's own
 MOST = 3         # times what a memory can hand over without drafts; with drafts 2.1 was read, more means the card or the file is not the one it ran on
@@ -62,8 +62,8 @@ def cards(a):
     for c in a.rows['cards'].values():
         if a.ours(c) and not c.get('gb') and c['kind'] not in NOT_CARDS:   # written down by its name alone: size and speed are its maker's
             c = dict(sized(c['name']) or {}, **c)
-        if c.get('gb') and c['kind'] not in [x['kind'] for x in out]:
-            out.append(dict({k: c.get(k) for k in ('kind', 'gb', 'gb_s', 'maker', 'box', 'usd', 'shared', 'taken') if k not in ('usd', 'shared', 'taken') or c.get(k)}, name=a.kinds.get(c['kind'], c['name']), ours=a.ours(c)))
+        if c.get('gb') and c.get('gb_s') and c['kind'] not in [x['kind'] for x in out]:   # a card nobody timed places no file: no speed is worked out on it
+            out.append(dict({k: c.get(k) for k in ('kind', 'gb', 'gb_s', 'maker', 'box', 'usd', 'shared', 'taken', 'free_gb', 'free_note', 'quiet') if k not in ('usd', 'shared', 'taken', 'free_gb', 'free_note', 'quiet') or c.get(k)}, name=a.kinds.get(c['kind'], c['name']), ours=a.ours(c)))
     names = {word(x['name']) for x in out}
     dear = lambda c: dict(c, **{k: v for k, v in a.prices.get(c['kind'], {}).items()})   # usd: what one costs, and where that was read
     a._cards = [dear(c) for c in out + [{'kind': 'none', 'name': 'No card', 'gb': 0, 'gb_s': 0}] + [c for c in catalogue() if c.get('page') and word(c['name']) not in names and word(c['of']) not in names]]
@@ -357,6 +357,79 @@ def fitting(a, model, card, memory, n=1, boxes=1, keep=KEEP, plus=()):
             out.update(how=how, value=v, near=y and y['run'], **({'low': v / far, 'high': v * far} if far and how != 'maker' else {}))
         fit.append(out)
     return fit, over
+
+
+SHEET = .8        # share of a card's memory speed a pass over experts gets
+
+
+def picks(a, model):
+    """how often each expert of each layer is picked, as an engine writes it out: {"counts": [[...]], "k": picks a layer}. Beside them what the engine holds and reads,
+    where known: first_gib (on the first card: what every step reads, the K/V of eight chats, its workspace), read_gib (read a step), hop_bytes (a word, a layer), and two sentences said with the sum: measured (what a play gave), note. None: nobody wrote them"""
+    said = a.rows['models'][model].get('picks')
+    if not said:
+        return None
+    path = record.inside(a.root, said)
+    if not path:
+        raise record.Refused('%s: %s' % (model, record.OUTSIDE))
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding='utf-8') as f:
+        return json.load(f)
+
+
+def pool(a, model):
+    """the cards of the house as one, for a model no one of them holds: the fastest holds what every step reads and the busiest experts, each lesser one only experts, the rarest on the slowest.
+    None: there is one card, or one holds it all, or nobody wrote down what the file is made of"""
+    every = sorted((c for c in cards(a) if c.get('ours') and c.get('gb') and c.get('gb_s') and c['kind'] not in NOT_CARDS and not c.get('quiet')), key=lambda c: -c['gb_s'])
+    have = [p for p in engine.packs(a, model) if p.get('picked') and not p.get('needs')]
+    if len(every) < 2 or not have:
+        return None
+    p = max(have, key=lambda p: (p['picked'], p['always']))
+    holds = lambda c: c.get('free_gb') or c['gb'] * GIB - KEEP
+    groups = [[c for c in every if c.get('maker') == maker] for maker in dict.fromkeys(c.get('maker') for c in every)]
+    on = max(groups, key=lambda g: sum(map(holds, g)))   # no engine of ours splits across makers: those that hold most together
+    room = [holds(c) for c in on]
+    if p['picked'] + p['always'] <= max(room) or len(on) < 2:
+        return None
+    m = picks(a, model)
+    held = m['first_gib'] * GIB if m and m.get('first_gib') else p['always']
+    out = {'pack': p, 'cards': on, 'room': room, 'held': held, 'other': [c for c in every if c not in on], 'map': bool(m), 'note': (m or {}).get('note'), 'measured': (m or {}).get('measured'), 'over': held + p['picked'] - sum(room)}
+    if not m:
+        return out
+    probs = [[min(1.0, m['k'] * x / sum(layer)) for x in layer] for layer in m['counts']]
+    order = sorted(((x, i) for i, layer in enumerate(probs) for x in layer), reverse=True)
+    size, total, at, parts = p['picked'] / len(order), sum(x for x, _ in order), 0, []   # GB an expert
+    for i, c in enumerate(on):
+        s = max(0, int((room[i] - (0 if i else held)) / size))
+        parts.append(order[at:at + s])
+        at += s
+    rest = order[at:]
+    out.update(share=[sum(x for x, _ in part) / total for part in parts], rest={'experts': len(rest), 'gb': len(rest) * size, 'share': sum(x for x, _ in rest) / total})
+    read, ram = m['read_gib'] * GIB if m.get('read_gib') else p['always'], (own(a, on[0]) or {}).get('gb_s') or SLOW
+    wires = [None] + [next((w for w in a.meta.get('wires') or () if set(w['ends']) >= {on[0].get('box'), c.get('box')}), None) if c.get('box') != on[0].get('box') else {'rtt_ms': 0} for c in on[1:]]
+    out['wires'] = wires
+
+    def speed(agents, hop):
+        ms = 0
+        for layer in range(len(probs)):
+            each = []
+            for j, part in enumerate(parts):
+                here = [x for x, i in part if i == layer]
+                asked = sum(1 - (1 - x) ** agents for x in here) * size
+                none = 1
+                for x in here:
+                    none *= (1 - x) ** agents
+                wire = wires[j] or {}
+                rtt = wire['rtt_ms'] if wire.get('rtt_ms') is not None else hop or 0   # the guess only where nobody measured; no share there: nothing is asked of it
+                far = 0 if not j else (1 - none) * (rtt + (agents * m.get('hop_bytes', 0) * 8e-6 / wire['gbps'] if wire.get('gbps') and not wire.get('with_bytes') else 0))
+                each.append(far + 1e3 * asked / (on[j]['gb_s'] * SHEET))
+            missing = sum(1 - (1 - x) ** agents for x, i in rest if i == layer) * size
+            ms += 1e3 * read / len(probs) / (on[0]['gb_s'] * SHEET) + max(each) + 1e3 * missing / ram
+        return agents * 1e3 / ms
+
+    unmeasured = any(not (w or {}).get('rtt_ms') and (w or {}).get('rtt_ms') != 0 for w, s in zip(wires[1:], out['share'][1:]) if s)
+    out['speed'] = [(hop, speed(1, hop), speed(8, hop)) for hop in ((.15, .6) if unmeasured else (None,))]
+    return out
 
 
 def answers(a, model, card, memory, n=1, boxes=1, keep=KEEP, plus=()):

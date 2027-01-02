@@ -60,6 +60,22 @@ SETUP = ('id', 'when', 'what', 'plain', 'state', 'goal', 'cards', 'box', 'parent
 PACK = ('id', 'name', 'gb', 'format', 'kind', 'quality', 'exam', 'speed', 'note', 'whatif')
 
 
+def smarts(a, model):
+    """how we read how smart a model is, in one line: the exam most of its files took, each file's right answers of how many, and the day of the last"""
+    sat, judged = {}, model.get('judged')
+    for p in engine.packs(a, model['id']):
+        for e in p.get('exams') or []:
+            sat.setdefault(e['set'], []).append((e['right'], e['of'], fits.short(p, model), e.get('when') or ''))
+    if not sat:
+        return judged
+    name = max(sat, key=lambda s: (len(sat[s]), max(x[3] for x in sat[s])))
+    rows = sorted(sat[name], key=lambda x: -x[0][1])
+    said = ', '.join('%s %s' % (f, r[0] if r[0] == r[1] else '%d to %d' % tuple(r)) for r, _, f, _ in rows[:4])
+    when = max(x[3] for x in rows)[:10]
+    more = ['%d more file%s' % (len(rows) - 4, 's'[:len(rows) != 5])] * (len(rows) > 4) + ['%d other exam%s' % (len(sat) - 1, 's'[:len(sat) != 2])] * (len(sat) > 1)
+    return (judged + ' ' if judged else '') + 'Smarts read by %s: %s right of %d%s%s.' % (name, said, rows[0][1], ', last %s' % when if when else '', ' (and %s)' % ', '.join(more) if more else '')
+
+
 def part(model):
     """the file beside the page that holds one model's recipes"""
     return 'page/hillclimb-model-%s.json' % re.sub(r'[^\w-]+', '-', model['id'].split('/', 1)[-1])
@@ -108,13 +124,15 @@ def data(a, built, folder):
             'kinds': {c['kind']: a.kinds.get(c['kind'], c['name']) for c in a.rows['cards'].values()},
             'counts': engine.counts(a), 'forecasts': engine.forecasts(a), 'quiet_days': engine.QUIET_DAYS, 'jobs': a.job_words, **({'says': a.meta['job_says']} if a.meta.get('job_says') else {}),
             'last': [r['id'] for r in last], 'closed': [r['id'] for r in closed],
+            'brake': {k: 'Held back by, measured %s%s: %s' % (str(x[0][0])[:10], ', %s' % x[0][1] if x[0][1] else '', x[0][2]) for k in sorted({c['kind'] for c in a.rows['cards'].values() if a.ours(c)}) if (x := engine.measured(a, k, 1))},
+            **({'split': 'Two boxes as one: links of up to %.3g Gb/s are measured between ours. A split pays for a model neither card holds, and for one long prompt somebody waits for.' % a.meta['fastest_link']} if a.meta.get('fastest_link') else {}),
             'best': [{'card': dict({k: b['card'].get(k) for k in ('id', 'name', 'kind', 'box')}, **({'thing': 1} if b['card'].get('thing') else {})),
                       'now': [dict({k: s[k] for k in ('what', 'since', 'slot', 'note', 'idle') if s.get(k)}, at=run(a, s['at']) if s['at'] else None, read=[run(a, r) for r in s['read']], proof=proofs(s)) for s in b['now']],
                       **({'power': [dict(run(a, r), **({} if engine.burst(r) else {'holds': 1})) for r in p]} if (p := engine.power(a, b['card'])) else {}),
                       'climb': climb(a, engine.climb(a, b, today)), 'heads': [run(a, r) for r in b['heads']], 'after': b['after'], **({'writes': run(a, b['beside']['writes'])} if b['beside'].get('writes') else {}), **({'ceiling': dict({k: b['beside']['ceiling'].get(k) for k in ('value', 'unit', 'agents', 'when', 'what')}, proof=proofs(b['beside']['ceiling']))} if b['beside'].get('ceiling') else {}), 'passed': b['passed'], 'quality': next((fits.picture(a, c) for c in fits.cards(a) if c['kind'] == b['card']['kind'] and c['gb'] and c.get('ours')), None), 'bare': len(b['bare']), 'runs': [run(a, r) for r in b['runs']]} for b in best],
             'next': [step(r) for r in nxt['rows']], 'together': engine.together(nxt['rows']), 'ideas': [step(r) for r in nxt['ideas']], 'wanted': [dict({k: r[k] for k in WANTED if r.get(k) not in (None, '', [])}, cards=cards(r)) for r in engine.wanted(a)], 'pairs': [dict(run(a, r), against=r['against'], cards=r.get('on') or [a.rows['cards'][r['card']]['kind']]) for r in engine.pairs(a) if r['card'] in a.rows['cards']],
             'links': a.meta.get('links') or [], **({'away': 1} if a.meta.get('counted') else {'asked': 1} if a.meta.get('asked') else {}), **({'moved': a.meta['moved']} if a.meta.get('moved') else {}), 'tools': [{k: t[k] for k in ('at', 'does', 'line') if t.get(k)} for t in a.tools], **({'shared': fits.shared_off(a)} if a.rows['packs'] else {}), 'silent': [r['id'] for r in nxt['silent']],
-            'stands': record.STANDS, 'left': record.LEFT, 'models': [dict({k: m[k] for k in ('id', 'name', 'family', 'size', 'about', 'proof') if m.get(k)}, part=part(m), **({'fits': 1} if asked(a, m['id']) else {}),
+            'stands': record.STANDS, 'left': record.LEFT, 'models': [dict({k: m[k] for k in ('id', 'name', 'family', 'size', 'about', 'proof') if m.get(k)}, part=part(m), **({'smarts': s} if (s := smarts(a, m)) else {}), **({'fits': 1} if asked(a, m['id']) else {}),
                       packs=len(engine.packs(a, m['id'])), recipes=[[r['state'], r.get('goal'), cards(r)] for r in rs]) for m, rs in engine.models(a)],
             'plans': {p['id']: {'goal': p['goal'], 'steps': [{k: s[k] for k in ('id', 'do', 'state', 'bar', 'needs') if s.get(k)} for s in p['steps']], 'leads': p.get('leads') or []} for p in a.rows['plans'].values() if p['state'] != 'closed'},
             'fits': {'usd': {c['kind']: [c['usd'], c.get('usd_note')] for c in fits.cards(a) if c.get('usd')}, 'cards': [[c['kind'], c['name'], c['gb'], next((i for i, m in enumerate(fits.memories(a)) if m == fits.own(a, c)), 0)] for c in fits.cards(a)], 'memories': fits.memories(a), 'write': (fits._solo(a) or ['one chat'])[0], 'bare': {c['kind']: fits.memories(a).index(m) for c in a.rows['cards'].values() if not c.get('gb') and not c.get('quiet') for m in [fits.own(a, c)] if m in fits.memories(a)}, 'trust': {k: fits.trust(a, k) for k in fits.WHY},

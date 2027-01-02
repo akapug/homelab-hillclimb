@@ -17,8 +17,8 @@ than what you learned. `run` does the first line by itself and measures it. Say 
 ## One step of a climb
 
 1. **Look.** `best`, `last`, `closed`. What was closed stays closed, unless the reason written beside it no longer holds.
-2. **Choose one change.** `next` orders the open ones and says how often their kind helped. One change a step: with two you cannot say which one it was.
-3. **Say it before you do it.** `predict ID --value 1.2 --low 1.05 --high 1.4 --unit x`. If every result would please you, the range is too wide.
+2. **Choose one change.** `next` orders those somebody wrote down and says how often their kind helped. It has no new ideas: those are yours, from the code and the measurements. One change a step: with two you cannot say which one it was.
+3. **Say it before you do it.** `predict ID --value 1.2 --low 1.05 --high 1.4 --unit x`. If every result would please you, the range is too wide. Read what it prints: what was tried on that card before, and whether this very setting stands there already.
 4. **Measure twice.** Before and after on the same job, with nothing else on the card. Do the first one again at the end: if it has moved, the measurement
    moves by itself, and a gain smaller than that is none.
 5. **Close it,** also when it failed: `close ID --verdict kept|closed --why "…" --before A --after B --unit tok/s --proof "…"`. The reason is what the next climber needs.

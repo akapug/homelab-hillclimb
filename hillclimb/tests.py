@@ -91,6 +91,173 @@ class Hillclimb(Case):
         self.assertNotIn('bigger batches', self.cli('next'))
         self.assertIn('is not JSON', self.broken())
 
+    def test_a_kept_change_leaves_a_line_for_every_other_card(self):
+        # 2026-12-30: a change kept on one card was asked of no other unless somebody thought of it, and the other card stood with nothing queued
+        self.stranger()
+        self.cli('record', 'cards', 'id=garage/two', 'name=Other card', 'kind=other-card')
+        self.cli('record', 'levers', 'id=garage/l-2', 'what=read two prompts in one pass', 'goal=speed', 'means=engine', 'state=kept', 'cards=["some-card"]', 'plain=Two prompts read in one pass')
+        said = self.cli('next', '--card', 'other-card')
+        self.assertIn('CARRIED, not answered on other-card:', said)
+        self.assertIn('carry from some-card: Two prompts read in one pass (l-2)', said)
+        self.assertIn('Other card: nothing runs; first: carry from some-card: Two prompts', said)
+        self.assertNotIn('CARRIED', self.cli('next', '--card', 'some-card'), 'the card it was kept on owes nothing')
+        self.cli('record', 'levers', 'what=two prompts in one pass, on the other card', 'goal=speed', 'means=engine', 'state=closed', 'why=the engine does it already', 'from=l-2', 'cards=["other-card"]', 'plain=Already there in this engine')
+        said = self.cli('next', '--card', 'other-card')
+        self.assertNotIn('CARRIED', said, 'one line why not answers it')
+        self.assertNotIn('carry from', said)
+
+    def test_a_split_over_two_boxes_says_the_link_and_the_room(self):
+        self.stranger()
+        for n in ('a', 'b'):
+            self.cli('record', 'cards', 'id=garage/' + n, 'name=Card ' + n, 'kind=card-' + n, 'box=box-' + n, 'gb=16', 'gb_s=500')
+        self.cli('record', 'models', 'id=garage/m-mine', 'name=Mine')
+        self.cli('record', 'files', 'id=garage/mine', 'model=garage/m-mine', 'name=4 bits', 'gb=13.4')
+        said = self.cli('fits', '--card', 'card-a', '--card', 'card-b', '--boxes', '2', '--model', 'Mine')
+        self.assertIn('LINK: none measured between box-a and box-b', said)
+        self.assertIn('SPEED: no split is recorded as measured', said)
+
+    def test_a_model_no_card_holds_is_answered_first_with_all_cards_as_one(self):
+        self.stranger()
+        for n, speed in (('fast', 800), ('slow', 400)):
+            self.cli('record', 'cards', 'id=garage/' + n, 'name=Card ' + n, 'kind=card-' + n, 'box=box-' + n, 'gb=16', 'gb_s=%d' % speed, 'maker=nvidia')
+        with open(os.path.join(self.at, 'picks.json'), 'w') as f:
+            json.dump({'k': 1, 'counts': [[60, 30, 8, 2]]}, f)
+        self.cli('record', 'models', 'id=garage/m-mine', 'name=Mine', 'picks=picks.json')
+        self.cli('record', 'files', 'id=garage/mine', 'model=garage/m-mine', 'name=4 bits', 'gb=44', 'always=4', 'picked=40')
+        said = self.cli('fits', 'Mine')
+        self.assertTrue(said.startswith('ALL THE CARDS AS ONE'), said)
+        self.assertRegex(said, r'Card fast +60.0 % of picks')   # 16 GB, less 4 read by every step: the busiest of four experts of 10 GB
+        self.assertRegex(said, r'Card slow +30.0 % of picks')
+        self.assertRegex(said, r'left in memory +10.0 % of picks: 2 experts')
+        self.assertIn('round trip not measured', said)
+
+    def test_a_record_names_no_file_outside_its_folder(self):
+        # 2026-01-01, another family's read: a record somebody hands over made merge read and write any file of this computer
+        self.stranger()
+        theirs, mine = self.stranger('theirs'), os.path.join(self.d, 'mine.json')
+        held = '{"k": 1, "counts": [[1]], "kept": "to myself"}'
+        with open(mine, 'w') as f:
+            f.write(held)
+        os.symlink(mine, os.path.join(theirs, 'link.json'))
+        os.symlink(mine, os.path.join(self.at, 'link.json'))
+        for bad in (mine, '../mine.json', 'link.json'):
+            self.assertIn("inside the record's folder", self.cli('record', 'models', 'id=garage/m-x', 'name=X', 'picks=' + bad, rc=2))
+            with open(os.path.join(theirs, 'models.jsonl'), 'w') as f:
+                f.write(json.dumps({'id': 'theirs/m-x', 'name': 'X', 'picks': bad}) + '\n')
+            self.assertIn("inside the record's folder", self.cli('merge', theirs, rc=2))
+            with open(mine) as f:
+                self.assertEqual(f.read(), held)
+
+    def test_a_measured_wire_is_not_overwritten_by_the_guess_for_another(self):
+        self.stranger()
+        for n, speed in (('fast', 800), ('near', 600), ('far', 400)):
+            self.cli('record', 'cards', 'id=garage/' + n, 'name=Card ' + n, 'kind=card-' + n, 'box=box-' + n, 'gb=16', 'gb_s=%d' % speed, 'maker=nvidia')
+        with open(os.path.join(self.at, 'picks.json'), 'w') as f:
+            json.dump({'k': 1, 'counts': [[30, 25, 20, 10, 8, 7]]}, f)
+        self.cli('record', 'models', 'id=garage/m-mine', 'name=Mine', 'picks=picks.json')
+        self.cli('record', 'files', 'id=garage/mine', 'model=garage/m-mine', 'name=4 bits', 'gb=64', 'always=4', 'picked=60')
+        a = record.open_atlas(self.at)
+        def speed(rtt):
+            a.meta['wires'] = [{'ends': ['box-fast', 'box-near'], 'rtt_ms': rtt}]
+            return fits.pool(a, 'garage/m-mine')['speed'][0][1]
+        self.assertLess(speed(50), speed(5))
+
+    def test_how_long_one_task_took_stands_beside_the_speed(self):
+        self.stranger()
+        self.cli('record', 'cards', 'id=garage/c', 'name=Card C', 'kind=card-c', 'box=box-c', 'gb=16', 'gb_s=500')
+        self.cli('record', 'models', 'id=garage/m-mine', 'name=Mine')
+        self.cli('record', 'files', 'id=garage/mine', 'model=garage/m-mine', 'name=4 bits', 'gb=13.4')
+        self.cli('add', '90', 's/task', '--job', 'a passing draft', '--pack', 'mine', '--card', 'card-c', '--model', 'Mine', '--proof', 'my notes, line 1')
+        self.assertIn('one task done: 90 s, a passing draft', self.cli('fits', '--card', 'card-c', '--model', 'Mine'))
+
+    def test_a_card_with_a_size_and_no_memory_speed_breaks_nothing(self):
+        self.stranger()
+        self.cli('record', 'cards', 'id=garage/mystery', 'name=Mystery Card', 'gb=12')
+        self.cli('record', 'models', 'id=garage/m-mine', 'name=Mine')
+        self.cli('record', 'files', 'id=garage/mine', 'model=garage/m-mine', 'name=4 bits', 'gb=13.4')
+        self.cli('add', '20', 'tok/s', '--job', 'one chat', '--card', 'Mystery Card', '--model', 'Mine', '--proof', 'my notes')
+        self.cli('page'), self.cli('fits', 'Mine')
+        self.assertIn('gb_s=GB_A_SECOND', self.cli('fits', '--card', 'Mystery Card', '--model', 'Mine', rc=2))
+
+    def test_the_page_says_how_the_smarts_of_a_model_were_read(self):
+        self.stranger()
+        self.cli('record', 'models', 'id=garage/m-mine', 'name=Mine')
+        with open(os.path.join(self.at, 'packs.jsonl'), 'a') as f:
+            for name, right, when in (('4 bits', 19, '2026-12-25'), ('2 bits', 11, '2026-12-06')):
+                f.write(json.dumps({'id': 'garage/' + name[0], 'model': 'garage/m-mine', 'name': 'Mine ' + name, 'gb': 13, 'exams': [{'set': 'forty problems', 'right': [right, right], 'of': 40, 'judged': [1, 1], 'when': when}]}) + '\n')
+        a = record.open_atlas(self.at)
+        self.assertEqual(page.smarts(a, a.rows['models']['garage/m-mine']), 'Smarts read by forty problems: 4 bits 19, 2 bits 11 right of 40, last 2026-12-25.')
+
+    def test_a_model_the_card_does_not_hold_is_no_dead_end(self):
+        """a stranger's first three stops, 12-31: an empty table, a bare 'does not fit', and a card named after a start that saw none changing nothing"""
+        at = os.path.join(self.d, 'mine')
+        with mock.patch('hillclimb.__main__.at_work', lambda c: c):
+            self.cli('start', at, '--card', 'none', '--memory', '16', atlas=at)
+            self.cli('start', at, '--card', 'RTX 3060 12 GB', '--memory', '16', atlas=at)
+        a = record.open_atlas(at)
+        self.assertEqual(first.mine(a)['name'], 'RTX 3060 12 GB')
+        said = self.cli('fits', 'Qwen3.8-Flash-Next', atlas=at)
+        self.assertIn('beside 16 GB of main memory', said)
+        self.assertRegex(said, r'wants about \d+ GB of main memory beside this card')
+        self.assertRegex(said, r'no card of the list holds any file of it in a computer with 32 GB')
+
+    def test_what_works_on_the_measured_brake_stands_first(self):
+        self.stranger()
+        self.cli('record', 'cards', 'id=garage/c', 'name=Card C', 'kind=card-c', 'box=box-c', 'gb=16', 'gb_s=500')
+        with open(os.path.join(self.at, 'levers.jsonl'), 'a') as f:
+            for ident, what, more in (('reads', 'Read the prompt in bigger pieces', {}), ('bus', 'Fewer bytes over the bus', {}), ('held', 'A try that was timed', {'braked': {'what': 'the bus, while writing', 'when': '2026-12-31'}})):
+                f.write(json.dumps(dict({'id': 'garage/' + ident, 'what': what, 'goal': 'speed', 'means': 'kernel', 'state': 'noted' if more else 'open', 'word': 'noted' if more else 'open', 'cards': ['card-c'], 'when': '2026-12-30' if ident == 'bus' else '2026-12-31'}, **more)) + '\n')
+        said = self.cli('next', '--card', 'card-c')
+        self.assertLess(said.index('Fewer bytes over the bus'), said.index('Read the prompt in bigger pieces'), said)
+
+    def test_the_measured_brake_is_said_and_none_is_said_to_be_none(self):
+        self.stranger()
+        self.assertIn('BRAKE not measured on some-card: the cheapest look is a trace of one step', self.cli('next', '--card', 'some-card'))
+        self.cli('record', 'levers', 'id=garage/l-m', 'what=a trace of one step', 'goal=speed', 'means=engine', 'state=noted', 'cards=["some-card"]', 'plain=A trace of one step',
+                 'braked={"what": "the processor takes 41 % of the time", "when": "2026-12-29"}')
+        self.assertIn('BRAKE, measured 2026-12-29', self.cli('next', '--card', 'some-card'))
+
+    def test_what_was_proven_and_is_not_in_service_is_said(self):
+        # 2026-12-31: one model over two boxes was kept at 2.5 times and never put to work; "kept" read as "in use"
+        self.stranger()
+        self.cli('record', 'levers', 'id=garage/l-s', 'what=one model over two boxes', 'goal=reach', 'means=engine', 'state=kept', 'cards=["some-card"]', 'plain=One model over two boxes',
+                 'idle={"why": "no model needs it", "pays": "a model larger than one card"}')
+        said = self.cli('next', '--card', 'some-card')
+        self.assertIn('PROVEN, NOT IN SERVICE:', said)
+        self.assertIn('Not used: no model needs it. Would pay: a model larger than one card', said)
+
+    def test_a_number_others_name_far_above_ours_is_said(self):
+        # 2026-12-31: others wrote 110 tok/s with a model on a card since 12-18, and the record still said 35.4 to whoever asked
+        self.stranger()
+        self.cli('record', 'runs', 'card=garage/one', 'job=one chat', 'agents=1', 'value=35', 'unit=tok/s', 'proof=my log', 'model=Big Model 95B')
+        self.cli('record', 'leads', 'what=Their engine', 'url=https://example.org/page', 'theirs={"value": 110, "unit": "tok/s", "agents": 1, "card": "some-card", "model": "Big Model"}')
+        self.assertIn('OTHERS: Their engine 110 tok/s', self.cli('next', '--card', 'some-card'))
+
+    def test_a_change_is_found_by_the_part_of_the_machine_it_works_on(self):
+        # 2026-12-31: "like expert cache" gave page-cache lines first and "mixed-bit experts" nothing, though the record held the answers
+        self.stranger()
+        for i, what, more in (('a', 'fetch the next layer experts over PCIe ahead of time', ('state=closed', 'why=slower')),
+                              ('b', 'one model over two boxes, the experts that do not fit in main memory', ('state=kept',)),
+                              ('c', 'a louder fan', ('state=open',))):
+            self.cli('record', 'levers', 'id=garage/l-' + i, 'what=' + what, 'goal=speed', 'means=engine', 'plain=' + what[:40], 'cards=["some-card"]', *more)
+        said = self.cli('next', '--brake', 'bus')
+        self.assertIn('(l-a): slower', said)
+        self.assertIn('(l-b)', said)
+        self.assertNotIn('(l-c)', said)
+        self.assertEqual(self.cli('like', '--brake', 'bus'), said)
+
+    def test_a_forecast_about_something_new_makes_its_record(self):
+        # 2026-12-31: a forecast for a model new to the record was refused, and lay only in a file of its own
+        self.stranger()
+        end = ('--value', '100', '--low', '70', '--high', '130', '--unit', 'tok/s')
+        said = self.cli('predict', 'a new model on a card nobody named', '--card', 'Fresh card', '--model', 'New model', *end)
+        self.assertIn('written down as an open try', said)
+        a = record.open_atlas(self.at)
+        self.assertIn('New model', [m['name'] for m in a.rows['models'].values()])
+        self.assertEqual(next(iter(a.rows['forecasts'].values()))['value'], 100)
+        self.assertNotIn('written down as an open try', self.cli('predict', 'a new model on a card nobody named', *end), 'once is enough')
+        self.assertIn('no record', self.cli('predict', 'l-deadbeef', *end, rc=2))
+
     def test_a_change_that_ran_before_it_was_written_down_is_one_line(self):
         # 2026-12-29: a try could be ended, but a finished change could not be added; the one who measured it sent its numbers to somebody else
         self.stranger()
@@ -319,9 +486,20 @@ runpy.run_module('hillclimb', run_name='__main__', alter_sys=False)'''
                     n += 1
                     self.assertEqual((p['value'], p.get('seen')), (value, said[0]), (card['name'], i))
                     self.assertTrue(p['low'] < value < p['high'] < 1.6 * p['low'], (card['name'], i))
-                elif p:
+                elif p and not any(r[:3] == [name, gb_s, i] and r[4:] for r in d['played']):
                     self.assertNotIn('seen', p, 'another program, another size of the card, or a part in main memory: not what was measured')
         self.assertGreater(n, 30)
+        # 2026-12-29: run said about 30 tok/s to the owner of an Arc and wrote 88. With SYCL a number measured with SYCL is shown, and whose it is; a card of the same maker that nobody measured is said more than Vulkan writes
+        arc = next(c for c in fits.catalogue() if first.same(c) in d['law']['sycl']['wrote'])
+        said = lambda c, **k: next(p for p in first.files(None, m, c, {'gb': 64, 'gb_s': fits.SLOW}, dict({x: y for x, y in d.items() if x[0] != '_'}, **k)) if p['file'] is f)
+        for i, (v, words) in d['law']['sycl']['wrote'][first.same(arc)].items():
+            m, f = first.on_list(d)[i]
+            p = first.quicker(said(arc), d, arc)
+            self.assertEqual((p['value'], p['seen']), (v, words))
+        m, f = first.on_list(d)['gemma-4-e4b-ud-q4-k-xl']
+        p = said(arc, played=[r for r in d['played'] if (r[0], r[2]) != (arc['name'], f['id'])])
+        self.assertNotIn('seen', p)
+        self.assertTrue(59.3 / 1.5 < p['value'] < 59.3 * 1.5, 'the forecast for that card with its own speed left out: 16 before, %.3g now' % p['value'])
         self.cli('init', self.at)   # and one's own run goes before what others had
         self.assertIn('Gemma-4-26B-A4B, UD-Q3_K_XL: 44.9 tok/s, measured on such a card by us', self.cli('pick', '--card', 'Tesla T4', '--memory', '32'))
         self.cli('add', '40', 'tok/s', '--job', 'one chat', '--file', 'gemma-4-26b-a4b-ud-q3-k-xl', '--card', 'Tesla T4', '--proof', 'my log')
@@ -506,8 +684,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         asked = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         n[0] += 1
-        assert len(asked['messages']) == 2 * n[0] - 1
-        self.out({'choices': [{'message': {'content': 'So.'}}], 'timings': {'predicted_n': 200, 'predicted_ms': 1e4 * n[0], 'predicted_per_second': 20 / n[0]}})
+        assert len(asked['messages']) == 2 * n[0] - 1 and asked['thinking_budget_tokens'] == 0 and '<think>' not in str(asked)
+        self.out({'choices': [{'message': {'content': '<think>\\n</think>It leans, ' + 'and is steered back, ' * 40 + 'so it stands.'}, 'finish_reason': 'stop'}], 'timings': {'predicted_n': 200, 'predicted_ms': 1e4 * n[0], 'predicted_per_second': 20 / n[0]}})
 HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_forever()
 ''')
         os.chmod(f.name, 0o755)
@@ -519,6 +697,9 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_
         self.assertIn('Nothing for you to do', r.stdout)
         self.assertIn('It wrote 13.3 tok/s. Said was about', r.stdout, '400 tokens in 30 seconds')
         self.assertIn('slower, 10 tok/s after 20', r.stdout)
+        self.assertNotIn('think', r.stdout.split('Ready:')[1].split('Keep it')[0], '2026-12-29: a stranger waited five minutes and got no answer to read, for the model had thought until it was stopped')
+        self.assertRegex(r.stdout, r'It leans, and is(?s:.*)so it stands\.\n   \[it began after')
+        self.assertIn('You read about 4 words a second: it writes 2.8 times as fast', r.stdout)
         self.assertEqual(os.listdir('my-record/logs'), [x for x in os.listdir('my-record/logs') if x.endswith('.log')], 'nothing is left running')
         self.assertIn('13.3 tok/s', cmd(*shlex.split(re.search(r'hillclimb (add .*)', r.stdout).group(1))).stdout)
         self.assertIn('13.3 tok/s, measured by you', cmd('pick').stdout)
@@ -861,6 +1042,39 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_
         self.cli('export', os.path.join(self.d, 'out'))
         self.assertNotIn('Ann', read(os.path.join(self.d, 'out', 'levers.jsonl')), 'a name stays home')
 
+    def test_next_asks_the_card_itself_first(self):
+        # 2026-12-29: asked before the engine that doubled a card, next said nothing was tried there and named what had paid on other cards. The card stood at a fifth of its memory's speed, the
+        # parts of its step had been read, an engine of others for its chip was known, and our own kernels were filed under another goal
+        self.cli('init', self.at)
+        add = lambda noun, *a: self.cli('record', noun, *a)
+        add('models', 'id=garage/m', 'name=Mix')
+        add('packs', 'id=garage/p', 'model=garage/m', 'name=2 bit', 'gb=12', 'always=2', 'picked=10', 'share=0.1')
+        for k in ('old', 'new'):
+            add('cards', 'id=garage/' + k, 'name=Card ' + k, 'kind=' + k, 'family=vee', 'gb=16', 'gb_s=600')
+        run = lambda *a: add('runs', 'card=garage/old', 'pack=garage/p', 'gb=12', 'proof=my log', *a)
+        run('job=Writing', 'agents=1', 'value=50', 'unit=tok/s')
+        run('job=Writing', 'agents=1', 'value=150', 'unit=tok/s', 'drafts=1')
+        run('job=A step', 'value=20', 'unit=ms', 'parts=[{"what": "weights", "value": 8, "floor": 7}, {"what": "small sums", "value": 6, "floor": 0, "times": 700}, {"what": "the rest", "value": 6}]')
+        self.assertIn('parts:', self.cli('record', 'runs', 'card=garage/old', 'job=x', 'value=1', 'unit=ms', 'proof=y', 'parts=[{"what": "a", "value": "3"}]', rc=2))
+        add('leads', 'what=vee-engine', 'kind=engine', 'url=https://example.org/vee', 'cards=["old"]')
+        add('levers', 'what=our own sums', 'plain=Our own sums joined', 'goal=reach', 'means=%s' % engine.coded(record.open_atlas(self.at)), 'state=kept', 'cards=["new"]', 'proof=my log')
+        for i in range(4):
+            add('levers', 'what=other %d' % i, 'plain=Other %d' % i, 'goal=speed', 'means=other', 'state=open', 'cards=["new"]')
+        a = record.open_atlas(self.at)
+        got = engine.room(a, 'old')
+        self.assertEqual([(x['agents'], x['run']['value'], round(x['top'])) for x in got], [(1, 50, 200)], 'words guessed ahead are no share of what the memory carries')
+        said = self.cli('next', '--card', 'new', '--goal', 'speed')
+        self.assertIn('takes the same kernels', said)
+        self.assertLess(said.index('small sums 6, floor 0: 6 over it, 700 launches'), said.index('weights 8, floor 7: 1 over it'), 'by what lies over the floor')
+        self.assertIn('the rest 6, floor not known', said, 'a floor nobody knows is not 0')
+        self.assertIn('vee-engine', said.split('STILL OPEN')[0])
+        brief = self.cli('next', '--card', 'new', '--brief')
+        for known in ('small sums 6, floor 0', 'vee-engine', 'tried there', 'Our own sums', 'Name three trials'):
+            self.assertIn(known, brief)
+        self.assertLessEqual(len(brief.split()), 1500)
+        self.assertNotIn('IDEA', said)
+        self.assertIn('25 % of 200', self.cli('next', '--card', 'old'))
+
     def test_a_newcomer_writes_only_what_the_program_says_next(self):
         told = lambda text: shlex.split([x for x in text.splitlines() if x.startswith('  python3 -m hillclimb ')][0])[3:]
         # 2026-12-25: a sales page had to be a card, a try on a text fitted no word, "week 50" was no day
@@ -906,6 +1120,18 @@ HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_
             self.assertIn('not looked at, no node', self.cli('check'))
         finally:
             look.look = old
+
+    def test_who_is_told_of_a_climb_and_in_what_words_stays_until_said_anew(self):
+        self.stranger()
+        for n in ('told', 'plain'):
+            self.cli('climb', n, '--says', 'Hours a change', '--unit', 'hours', '--better', 'less', '--goal', '1')
+        self.cli('climb', 'told', '--tell', 'owner', '--say-goal', 'It takes an hour now', '--say-lost', 'It takes longer again')
+        self.cli('climb', 'told', '--says', 'Hours a change')   # a program says what a climb is at every tick
+        self.cli('add', 'told', '2'), self.cli('add', 'plain', '2')
+        with open(os.path.join(self.at, 'climbs', 'climbs.json'), encoding='utf-8') as f:
+            got = {e['id']: e for e in json.load(f)}
+        self.assertEqual((got['told']['tell'], got['told']['say']), ('owner', {'goal': 'It takes an hour now', 'lost': 'It takes longer again'}))
+        self.assertFalse({'tell', 'say'} & set(got['plain']), 'a climb without them is as it was')
 
     def test_a_climb_of_any_number_is_worked_out_and_never_leaves_the_house(self):
         self.stranger()

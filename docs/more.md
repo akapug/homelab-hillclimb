@@ -19,7 +19,7 @@ Several chats at once: `--chats 13`, and the number is what all of them got toge
 It says each time what the run corrects, or why nothing and what is missing.
 
 That writes the run and makes the page new. Several cards: `--card "RTX 3090"` says which one the run was on, and brings it into the record. It asks nothing; `--watts`, `--held` and `--ended` are there for who wants to know what a card holds. What you leave out next time (`--job`, the unit) is as in your last run. Then write down
-what you could change, and ask what to try first:
+what you could change, and see how often that kind helped:
 
     python3 -m hillclimb record changes what="Bigger batches" goal=speed means=engine
     python3 -m hillclimb next
@@ -38,12 +38,29 @@ Say what you expect before you run, then close the try with what came out. The f
     python3 -m hillclimb predict ID --value 1.2 --low 1.1 --high 1.3 --unit x
     python3 -m hillclimb close ID --verdict kept --why "read more at once" --proof "my log" --job "one chat" --before 41.5 --after 50 --unit tok/s
 
-`ID` is what `record` printed. The forecast is for the job of your last run, unless you say `--job` and `--agents`; closing the try of that job gives it its result. After some rounds `next` puts first what most often helped, and says how far off your forecasts usually are.
+`ID` is what `record` printed. The forecast is for the job of your last run, unless you say `--job` and `--agents`; closing the try of that job gives it its result. After some rounds `next` orders what you wrote down by how often its kind helped, and says how far off your forecasts usually are.
 
 A forecast that did not hold asks for its cause: `python3 -m hillclimb score FORECAST --missed "the test was too small"`. `forecasts` counts how many held, by whose
-hardware, the worst first. From five results on, `predict` refuses a range narrower than your results were and prints the one that is honest; `--sure WHY` keeps yours.
+hardware, the worst first. With the forecast it prints what was already tried on that card, the most alike first, and says so when the same setting stands there with its end. From five results on, `predict` refuses a range narrower than your results were and prints the one that is honest; `--sure WHY` keeps yours.
+
+With several cards: what you closed as kept on one is carried to the others. `next --card X` lists it as `carry from ...` until a line of that card says `from=ID`: a try (`state=open`), or `state=closed` with `why=` it is there already or does not apply.
 
 `next` names a try by what to do. When its name does not say that: `python3 -m hillclimb act ID "Put speech on the second card"`.
+
+### Ask the card first
+
+With a card named, `next --card KIND` opens with how far that card is from what its memory allows, which of yours is furthest behind, and where its time goes. That needs three things in the record:
+
+- the speed of its memory (`gb_s` of the card) and the size of the file (`gb` of the run; `reads` when only a part of it is read for a word). A run with words guessed ahead (`drafts=1`) is never counted as such a share.
+- one step read part by part, by your profiler or by hand. The floor of a part is what the bytes or sums in it must take; leave it out when you do not know it. What lies most over its floor stands first, with what was tried on it and why that ended.
+
+      python3 -m hillclimb record runs card=... job="A writing step" value=17 unit=ms proof="my log" parts='[{"what": "attention", "value": 3, "floor": 1, "times": 40}]'
+
+- programs others wrote for that chip: `record leads kind=engine what=NAME url=ADDRESS cards='["KIND"]'`. They are named until you close them.
+
+A record holds what was tried, not what nobody thought of yet. For new ideas ask somebody who has the code of the engine: `next --card KIND --brief` gives all of the above as one text for your agent, with the question for three trials and their forecasts.
+
+Cards that run the same code say so with one word of your choice (`family=`): what was read or tried on one is then found when you ask for the other.
 
 ## Recipes
 
@@ -82,5 +99,5 @@ there, and `--when "week 50"` stays as you say it.
 
     python3 -m hillclimb merge THEIR-EXPORT
 
-It stands beside yours: their numbers never count as yours, and what worked on their cards appears as ideas for your own. `export DIR` writes yours for them.
+It stands beside yours: their numbers never count as yours, and what helped on their cards is named last when you ask about yours. `export DIR` writes yours for them.
 The first such record is the Atlas, and its page is the one above: `git clone --depth 1 https://github.com/akapug/homelab-atlas`, then merge the folder `hillclimb` in it.
